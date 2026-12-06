@@ -1,136 +1,132 @@
-> Working literature scan & rough architecture notes (drafted with LLM assistance, actively being validated).
+# PiMini Architecture & Prior-Art Notes
 
-# 超轻量 24×7 本地主权助理全景深研（`pi` 极简改造 + 反幻觉底座 + 模型轻量化协同）
+> **Status:** Working literature scan & architecture baseline (2026-12-06, UTC+8). Drafted with LLM assistance and actively being validated against hardware benchmarks.
 
-> 核验日期：2026-12-06（北京时间，Asia/Shanghai）  
-> 核心来源：Maarten Grootendorst《*A Visual Guide to Agent Harnesses*》（2026-11-30，5 大框架锁定快照源码对比）、`NousResearch/hermes-agent` Issue `#13983/#46082/#58005/#61265/#81837`、`openclaw/openclaw` 生产事故（Summer Yue 2026-02 / `CVE-2026-32048` / ClawHavoc）、`earendil-works/pi`（`Pi Durable`、`pi-mom`）、`ZeroClaw` / `NanoClaw` / `PicoClaw` / `OpenFang` / `Letta` / `LocalCowork`、`jundot/omlx`、`llama-swap`、以及 2025–2026 反幻觉与记忆投毒一手论文（`arXiv:2509.04664`、`2506.09038`、`2603.10060`、`2605.21102`、`2609.19425`、`2605.17028`、`2609.13889`、`2607.06595`、`2607.14651`、`2601.03027`、`2509.25760`、`2604.17073`、`2609.38850`、`2611.25135`、`2502.17125`）。
-
----
-
-## 一、核心结论（三句大实话）
-
-1. **为什么把本地小模型塞进 `Hermes` / `OpenClaw` 非常别扭**：实测源码铁证——`Hermes`（`344K/1.3M` 行）第 1 轮空开就吃 **`~13.9k` tokens**（`9.9k` 纯工具 Schema，真实 Issue 飙至 `16–18k`、逼出 64K 门槛与多分钟本地 prefill 卡顿、Dashboard 泄漏到 5.2 GB OOM）；`OpenClaw`（`1.6M/4.9M` 行）空开吃 **`~14.2k` tokens**（`10.5k` 启动文件）；而 **`pi`（`116K/176K` 行）空开仅 `~1.4k` tokens（4 个核心工具），整整省 10 倍！** 而且 `OpenClaw` 底层本来就嵌着 `pi`。
-2. **「压制幻觉」和「24×7 稳定干活」确实是真难题，但 80%–90% 靠架构确定性工程解决（`<15 ms`、0 GPU），而非幻想靠微调训出“零幻觉小模型”**：Meta `AbstentionBench` 实证推理微调反而让拒答恶化 `24%`；`arXiv:2609.19425` 实证 675B 大模型和 7B 小模型在原始 JSON/多 MCP 命名空间冲突下幻觉率一样惨（27%–60%）。真正打穿反幻觉的组合是：**不可伪造的 HMAC 工具回执（`<15 ms`）+ 闭世界工具解析与 MCP 命名隔离 + 逐字子串引证校验 + 396M MIT `LettuceDetect-large` 门禁（`79.22%` F1，比 27B `Clef` 轻 68×）+ 单卡 G4 后训练修补剩余 10%–20% 认识论盲区**。
-3. **16 GB 日用本硬塞 `Qwen4-35B-A3B` 会被物理定律教做人，必须走「三层休眠架构 + 双档模型矩阵」**：即使剪掉 50% 专家的 `Qwen4-REAP-19B` 热内存仍占 `11.5–14.2 GB`（且专家剪枝 `>25%` 会永久砍碎事实长尾通路导致幻觉上升），在开 Chrome 的 16 GB 日用 MacBook 上必卡死。正解是：**Tier -1 确定性守护进程（`<15 MB` 0 W）→ Tier 0 常驻看门狗（`<2 GB`，`LettuceDetect` + 2B/4B `Clef` 决策头）→ Tier 1 休眠唤醒深度工兵（16 GB 日用本用 `Qwen3.5-9B ~6.5 GB`；32 GB Mac / 12–16 GB 显卡+32 GB 内存用 `Qwen4` `HOPE ≤25%` + `MACaQ` `~12.6 GB` + 懒加载 `PLE`）**。
+**Core references:** Maarten Grootendorst's *A Visual Guide to Agent Harnesses* (2026-11-30 snapshot comparison), `NousResearch/hermes-agent` issues (#13983, #46082, #58005, #61265, #81837), `openclaw/openclaw` incident reports (2026-02 email wipe, CVE-2026-32048, ClawHavoc), `earendil-works/pi` (`Pi Durable`, `pi-mom`), `ZeroClaw` / `NanoClaw` / `PicoClaw` / `OpenFang`, `jundot/omlx`, `llama-swap`, and 2025-2026 grounding & memory-safety papers (`arXiv:2509.04664`, `2506.09038`, `2603.10060`, `2605.21102`, `2609.19425`, `2605.17028`, `2609.13889`, `2607.06595`, `2607.14651`, `2601.03027`, `2509.25760`, `2604.17073`, `2609.38850`, `2611.25135`, `2502.17125`).
 
 ---
 
-## 二、为什么放弃 `Hermes` / `OpenClaw`、以 `pi` 为骨架改造？
+## 1. Core Takeaways
 
-### 2.1 2026 主流框架一手实测对比（结合 Maarten Grootendorst 锁定快照 + GitHub 实盘）
-
-| 框架 | 代码规模（核心 / 全仓） | Turn 1 首轮上下文税 | 24×7 机制与隔离 | 12–32 GB 本地模型实测硬伤 / 优势 |
-| :--- | ---: | :--- | :--- | :--- |
-| **`Hermes Agent`** (`NousResearch`, ★268k) | `344K` / `1.3M` 行 (Py/TS) | **`~13.9k`**（`4.0k` 文件 + **`9.9k` 21 工具 Schema**；实盘 `#13983` 达 `16–18k`） | `/loop`、`SKILL.md` 自学习、多聊天网关 | **对本地模型最不友好**：工具 Schema 税全场最高，本地 `llama.cpp` 多分钟 prefill 卡死（`#61265`），64K 门槛压爆 16–32 GB 内存，后台反思/压缩抢单卡算力，Dashboard 泄漏至 5.2 GB OOM（`#46082`）。 |
-| **`OpenClaw`** (★395k，底层嵌 `pi`) | `1.6M` / `4.9M` 行 (TS) | **`~14.2k`**（**`10.5k` 启动文件** + `3.7k` 7 工具） | 30+ 通道、30m Heartbeat、压缩前 Memory Flush、夜间 Dreaming | 控制面过于庞大（Node 常驻 `~1 GB+`）；启动文件灌爆本地小模型；真实事故多发（Summer Yue 压缩失忆删光邮件、`CVE-2026-32048` 子会话丢沙箱、ClawHavoc 恶意技能、`PMPA` 73.7% 记忆投毒）。 |
-| **`OpenCode`** (`v2.0.29`) | `115K` / `385K` 行 (TS) | `~5.4k`（`2.1k` 提示 + `3.3k` 12 工具） | 共享 HTTP + SQLite 无状态服务、Code Mode、只读子代理 | 极适合借鉴的 3 个轻巧设计：① SQLite 跨端续跑；② 只读子代理把 40K 搜索压成 200 tok 摘要；③ 改 1 条权限切 Plan/只读模式。 |
-| **`pi`** (`earendil-works/pi`, ★100k+) | **`116K` / `176K` 行** (TS) | **`~1.4k`**（**仅 4 工具**：`read/write/edit/bash`） | 交互/RPC、JSONL 分支树、**Pi Durable**（10-01 断点续跑）、**`pi-mom`**（文件投递事件队列） | **本地模型最优底座**：首轮 token 比 Hermes/OpenClaw 省 **10×**；1 行外科 `edit` + 日志落盘只回末 2,000 行 + 运行中 `steer` 纠偏；`harness-hub` 实证 `pi-adapted` LoRA 让轮次从 `59 → 23`、token 降 `4.5×`、SWE-Pro `+25.5pp`。 |
-| **`ZeroClaw` / `PicoClaw` / `NanoClaw` / `OpenFang`** | Rust/Go/TS（`<5–32 MB` 二进制，500–137k 行） | 极简（取决于接入工具） | NanoClaw 强制每会话临时容器；OpenFang 16 重安全子系统（WASM + Merkle 审计链 + `HAND.toml`） | 证明**24×7 守护外壳只需 `<10 MB` 内存**，且隔离必须默认拒绝；但全都是纯 BYOM 管道，未与本地小模型联合训练。 |
-
-### 2.2 核心 `pi` 原生缺的 6 块「24×7 拼图」（精准补齐、绝不堆成第二个 OpenClaw）
-| 缺失模块 | 我们的极简补齐做法（零冗余） |
-| :--- | :--- |
-| **1. 触发器与调度** | 采用 `pi-mom` 文件投递事件队列（`immediate` / `one-shot` / `periodic`）+ OS 原生事件（macOS `launchd WatchPaths`/`FSEvents`、Linux `inotify`、IM Socket Mode）+ **确定性 0-LLM 预筛脚本**（文件 hash/IMAP UID/diff 真变化才唤醒模型，干掉盲目 30m 心跳）。 |
-| **2. 崩溃续跑** | 接入官方 **Pi Durable**（SQLite/JSONL 检查点扛 `kill -9`）+ 外部副作用强制幂等键（Idempotency Key）。 |
-| **3. 跨会话外置记忆** | Git 版本化 Markdown 真相层（带 Trust Tier 与来源 SHA-256）+ 可丢弃重建的 SQLite（`0.7` 向量 + `0.3` BM25 + 30 天衰减 + MMR），严禁未验证内容自动写入核心规则。 |
-| **4. 沙箱与审批边界** | 打破 Simon Willison「致命三要素」（不可信输入 + 私密数据 + 外发/写权限绝不同堂）：macOS 用 `anthropic/sandbox-runtime (srt)` / `agent-safehouse` / `apple/container` 微虚机，默认只读 + 写操作落 `staging/` 待人类签字审批；强制子会话继承收紧沙箱（防 `CVE-2026-32048`）。 |
-| **5. 防死循环与带外急停** | 确定性外层状态机（`MAX_TURNS` / `MAX_WALL_CLOCK`）+ 同步熔断器（同 `(tool, args_hash)` 连续 `≥3` 次即熔断）+ **带外 `SIGKILL` 急停**（绝不靠聊天发 `"STOP"` 排进模型队列，吸取 Summer Yue 惨痛教训）。 |
-| **6. 硬件休眠与电源卫生** | Mac 走 **`jundot/omlx`**（空闲 TTL 卸载 + 可回收 `mmap` + SSD 分层 KV 缓存，唤醒免重算长前缀）；NVIDIA PC 走 **`llama-swap` 强杀进程卸载**（规避 `llama-server --sleep-idle-seconds` 不释放 CUDA 上下文致显卡整夜空烧 `50–100 W` 的暗坑！）；非紧急夜间维护检测 AC 供电（`pmset -g batt`）。 |
+1. **Why standard agent frameworks crush small local models:**
+   - **Hermes Agent** (~344K core / 1.3M total LOC) burns **~13.9k tokens on Turn 1** (~4.0k startup files + ~9.9k across 21 tool schemas; real-world setups in #13983 hit 16k-18k), forcing a 64K context floor and multi-minute local prefill stalls (#61265).
+   - **OpenClaw** (~1.6M / 4.9M LOC) burns **~14.2k tokens on Turn 1** (~10.5k startup files).
+   - **`pi`** (`earendil-works/pi`, ~116K / 176K LOC) starts at **~1.4k tokens** with 4 core tools (`read`, `write`, `edit`, `bash`) — roughly **10x lighter** before the first user turn.
+2. **80-90% of hallucination & 24/7 reliability comes from deterministic harness checks (under 15 ms, 0 GPU), not model weights alone:**
+   - Reasoning fine-tuning alone can degrade abstention by 24% (*AbstentionBench*, `arXiv:2506.09038`), and raw JSON parsing + MCP tool-name collisions cause 27%-60% tool hallucinations on both 7B and 675B models (`arXiv:2609.19425`).
+   - Most failures can be caught in code via **HMAC tool execution receipts**, **closed-world grammar-constrained tool parsing**, **normalized substring citation checks**, and a lightweight **396M `LettuceDetect-large` faithfulness gate**, leaving post-training to cover the remaining epistemic edge cases.
+3. **Hardware reality requires a 3-tier sleep/wake runtime and two hardware profiles:**
+   - Fitting `Qwen4-35B-A3B` onto a 16 GB daily-driver laptop alongside a browser and IDE will swap-thrash regardless of pruning (even 50% expert-pruned builds take ~11.5-14.2 GB hot RAM, and pruning beyond 25% severely degrades factual recall).
+   - **Solution:** Run a tiny deterministic daemon (**Tier -1**, under 15 MB) + lightweight CPU/Metal gatekeeper (**Tier 0**, under 2 GB) -> wake the main worker (**Tier 1**) on demand and unload after idle TTL (`Qwen3.5-9B` for 16 GB machines; pruned/quantized `Qwen4-35B-A3B` for 32 GB Macs & 12-16 GB GPUs with 32 GB system RAM).
 
 ---
 
-## 三、如何系统性压制本地小模型（4B–35B）的幻觉？（按真实 ROI 排序）
+## 2. Harness Comparison & Minimal `pi` Extensions
 
-### 3.1 为什么量化/剪枝本地模型在 24×7 代理里幻觉反而更严重？
-- **四类核心幻觉**：① **参数瞎猜**（`arXiv:2509.04664` 揭示 RLVR 奖励“考试瞎蒙”；`AbstentionBench` `arXiv:2506.09038` 实证推理微调令拒答恶化 `24%`）；② **上下文忠实度退化与漏项**（多步汇总放大闭域幻觉 `VeriTrail` ICLR 2026；4-bit 量化在姓名/编号/PII 稀有 token 通道引入舍入丢项 `arXiv:2609.25014`，正是 `@Fifooks` 闭集 PII 掉到 `21/24` 的物理根因）；③ **工具与动作谎报**（`arXiv:2609.19425` 实证原始 JSON 造假高 11×，多 MCP 服务器合并导致 27%–60% 命名冲突幻觉，且 675B 模型与 7B 同样踩坑；`NabaOS` 实证 Agent 频繁谎报已改文件/未搜到）；④ **记忆投毒闭环**（Day 1 幻觉或外部邮件注入写进 `MEMORY.md`，Day 7 变成高信任“事实”；`PMPA` 在 OpenClaw 上达 `73.7%` 注入成功、`GhostWriter` 邮件注入 `98%`、`MemPoison` L2/L3 组合休眠投毒达 `0.95` ASR）。
-- **压缩对幻觉的真实代价**：
-  - **4-bit（`Q4_K_M`/`IQ4_NL`）**：PPL 看似平缓，但幻觉率（如包名幻觉 `arXiv:2512.08213`）与诱导妥协率明显抬头 → 必须叠加 `MACaQ` + 敏感层 BF16 保护 + 确定性 Harness；
-  - **2–3 bit（`IQ2`/`W2A16`）**：logits 畸变严重，**50% 剪枝 + 2-bit 直接悬崖崩塌（`77.6% → 28.6%`）**，24×7 无人值守禁用 `IQ2`；
-  - **MoE 专家剪枝（`REAP` / `HOPE`）**：与量化不同，剪专家**永久删除长尾事实通路**（`HOPE` `arXiv:2609.18916` 虽比 `REAP` 在编码高 `+6.1pp`，但 25% 剪枝仍令 `GLM-4.5-Air` PopQA 从 `30.20 → 8.53`，域外 `AgentBench-OS` 崩至 `3.47`）→ **通用本地助理专家剪枝严禁超过 25%，且把模型严格当“上下文处理器”而非百科记忆库！**
+### 2.1 Turn-1 Overhead Across Existing Harnesses
 
-### 3.2 实战反幻觉五层漏斗（前 4 层 `<15 ms`、0 GPU 干掉 80%–90%！）
+| Framework | Codebase (Core / Total) | Turn-1 Context Overhead | 24/7 & Isolation Primitives | Bottlenecks / Strengths on 12-32 GB Local Setups |
+| :--- | :--- | :--- | :--- | :--- |
+| **Hermes Agent** (`NousResearch`) | 344K / 1.3M LOC (Py/TS) | **~13.9k** (4.0k files + 9.9k for 21 tools; 16-18k in #13983) | `/loop`, `SKILL.md` self-authoring, chat gateways | Heavy schema overhead; slow `llama.cpp` prefill (#61265); 64K floor strains 16-32 GB RAM; background reflection competes for single-GPU compute. |
+| **OpenClaw** (embeds `pi`) | 1.6M / 4.9M LOC (TS) | **~14.2k** (10.5k startup files + 3.7k for 7 tools) | 30+ channels, 30m heartbeat, memory flush, night dreaming | ~1 GB+ Node control plane; large prompt tax; documented failure modes (compaction amnesia, CVE-2026-32048 sub-session sandbox drop, 73.7% PMPA memory poisoning). |
+| **OpenCode** (`v2.0.29`) | 115K / 385K LOC (TS) | **~5.4k** (2.1k prompt + 3.3k for 12 tools) | Stateless HTTP + SQLite resume, read-only sub-agents | Clean patterns worth borrowing: SQLite session resume, read-only sub-agents compressing 40K search output into 200-token summaries, single-flag read-only mode. |
+| **`pi`** (`earendil-works/pi`) | 116K / 176K LOC (TS) | **~1.4k** (4 core tools: `read`/`write`/`edit`/`bash`) | RPC, JSONL tree, `Pi Durable` checkpoints, `pi-mom` file queue | **Best baseline:** 10x lower Turn-1 token tax; surgical edits; truncated tail logs; live steering. `pi`-adapted LoRAs cut step counts (59 -> 23) and token usage by 4.5x. |
+| **ZeroClaw / NanoClaw / OpenFang** | 500 - 137K LOC (Rust/Go/TS) | Minimal (tool-dependent) | Ephemeral containers (`NanoClaw`), WASM + audit chain (`OpenFang`) | Proves a 24/7 daemon shell needs under 10 MB RAM with default-deny sandboxing, though models aren't co-tuned for their loops. |
 
-| 优先级 | 机制与一手出处 | 延迟 / 算力 | 真实战果 |
+### 2.2 Six Thin Additions Over Core `pi`
+
+1. **Event-driven triggers (no blind 30m LLM heartbeats):** `pi-mom` file-drop queues + OS-native watchers (`launchd` `WatchPaths` / `FSEvents`, Linux `inotify`) + **0-LLM deterministic pre-filters** (wake the model only when file hashes, IMAP UIDs, or diffs actually change).
+2. **Crash recovery:** `Pi Durable` SQLite/JSONL checkpoints (`kill -9` safe) + mandatory idempotency keys on external side effects.
+3. **Externalized memory (lean MVP):** Git-versioned Markdown ground truth (with SHA-256 provenance and trust tiers) + rebuildable SQLite index (starting with zero-RAM FTS5 BM25 + 30-day decay; optional vector index only on 32 GB setups). Unverified model outputs never overwrite core rules.
+4. **Sandboxing & approval gates:** Break Simon Willison's "lethal trifecta" (untrusted input + private data + external write/network access). Use OS sandboxing (`anthropic/sandbox-runtime`, `agent-safehouse`, or `apple/container`), default read-only mounts, and write to `staging/` awaiting human approval for destructive or external actions. Enforce strict sandbox inheritance on sub-sessions.
+5. **Loop circuit breakers & out-of-band kill switch:** Hard `MAX_TURNS` / `MAX_WALL_CLOCK` limits, automatic trip when identical `(tool, args_hash)` repeats 3+ times, and an **out-of-band `SIGKILL` stop** rather than queuing `"STOP"` messages behind active inference.
+6. **Idle unload & power hygiene:** On macOS, use `jundot/omlx` (idle TTL unload + reclaimable `mmap` + SSD-tiered KV cache). On Linux/Windows NVIDIA GPUs, use `llama-swap` process termination (avoiding `llama-server --sleep-idle-seconds` holding CUDA contexts at 50-100 W idle draw). Gate background maintenance on AC power (`pmset -g batt`).
+
+---
+
+## 3. Grounding & Memory-Safety Stack
+
+### 3.1 Why Quantized/Pruned Small Models Hallucinate More in 24/7 Loops
+
+- **Four recurring failure modes:**
+  1. *Parametric guessing:* Standard RLVR rewards lucky guesses (`arXiv:2509.04664`); reasoning SFT hurts abstention (`arXiv:2506.09038`).
+  2. *Multi-step context drift & quantization rounding:* Multi-turn summarization compounds closed-domain errors (*VeriTrail*, ICLR 2026), while 4-bit rounding drops rare PII/ID tokens (`arXiv:2609.25014`).
+  3. *Tool & action fabrication:* Raw JSON tool parsing sees 11x higher malformed/hallucinated calls, and flat multi-MCP namespaces trigger 27%-60% tool collisions (`arXiv:2609.19425`).
+  4. *Memory poisoning loops:* Day-1 hallucinations or untrusted email/message content written into `MEMORY.md` become trusted context by Day 7 (*PMPA*, *GhostWriter*, *MemPoison*).
+- **Compression guardrails:**
+  - **4-bit (`Q4_K_M` / `IQ4_NL`):** Pair with activation-aware quantization (MACaQ), keep sensitive layers in BF16, and rely on code-level verification.
+  - **2-3 bit (`IQ2`):** Avoid for unattended 24/7 tool loops due to severe logit distortion.
+  - **MoE expert pruning (`REAP` / `HOPE`, `arXiv:2609.18916`):** Pruning removes long-tail factual pathways permanently. Cap expert pruning at **25% max**, and treat the local model strictly as a **bounded context processor**, not a world-knowledge encyclopedia.
+
+### 3.2 Five-Layer Grounding Funnel (Ordered by Engineering ROI)
+
+| Layer | Mechanism & Reference | Latency / Compute | What It Catches |
 | :--- | :--- | :--- | :--- |
-| **Rank 1** | **不可伪造 HMAC 工具执行回执（`NabaOS`, `arXiv:2603.10060`）** | `<15 ms` / 0 GPU | 宿主为每次工具调用签发含 `exit_code / stdout_sha256 / files_mutated / record_count / truncated` 的回执；捕获 **`94.2%`** 假工具引用、**`87.6%`** 数量谎报、**`91.3%`** 假“未找到”。UI 确认直接读回执而非大模型自述！ |
-| **Rank 2** | **闭世界工具解析梯级 + GBNF 严格语法 + 强制 `mcp_<server>__<tool>` 命名隔离（`arXiv:2609.19425`）** | `<1 ms` / 0 GPU | 禁用裸 JSON 文本解析（造假降 **11×**），执行前强验工具名与精确参数 Schema，根除 27%–60% 多 MCP 冲突。 |
-| **Rank 3** | **逐字子串引证校验（`VerbatimRAG`, `arXiv:2605.21102`）** | `<1 ms` / 0 GPU | 强制输出 `{statement, citations: [{file_path, file_sha256, exact_quote}]}`，Python 校验 `exact_quote` 必须为磁盘文件原文字串，否则直接剥离或标 `[UNVERIFIED]`。 |
-| **Rank 4** | **3 阶段并集 + 零字符 Diff 脱敏管线（专治 PII `21/24` 漏检）** | `<25 ms` / CPU | 确定性正则/校验和（身份证/银行卡 Luhn/IBAN/密钥 100% 召回）∪ 轻量 ModernBERT/GLiNER NER ∪ LLM 仅输出隐式语义敏感区间偏移（绝不重写全文）+ 零 Diff 校验非脱敏区 100% 原文。 |
-| **Rank 5** | **System-1 极速忠实度门禁：`LettuceDetect-large`（396M, MIT, `arXiv:2502.17125`）+ 可选热插拔 `Qwen4-Clef`** | `17–33 ms` / `<1 GB` | **`LettuceDetect-large` 仅 396M 即达 `79.22%` RAGTruth F1**（与 27B `Cloudflare/clef` `79.4%` 打平但轻 **68×**！）。**硬警告：`Cloudflare/clef-flash`（9B）RAGTruth 仅 `35.6%`，严禁用于反幻觉！** 仅在对外摘要与写入记忆时触发，与 `Qwen4-Clef` 互补（处理 `>8K` / 多模态 / `When2Call` 路由）。 |
+| **1** | **HMAC Tool Execution Receipts** (*NabaOS*, `arXiv:2603.10060`) | Under 15 ms / 0 GPU | Host signs every tool run (`exit_code`, `stdout_sha256`, `files_mutated`, `record_count`, `truncated`). Catches 94.2% fake tool refs, 87.6% count fabrications, and 91.3% false "not found" claims. UI reads receipts directly. |
+| **2** | **Closed-World Grammar Parsing + `mcp_<server>__<tool>` Isolation** (`arXiv:2609.19425`) | Under 1 ms / 0 GPU | Grammar-constrained decoding (GBNF) + strict schema validation before execution; eliminates raw JSON fabrication and multi-MCP naming collisions. |
+| **3** | **Normalized Substring Citation Check** (*VerbatimRAG*, `arXiv:2605.21102`) | Under 1 ms / 0 GPU | For same-language file Q&A, require `{statement, citations: [{file_path, file_sha256, exact_quote}]}` and verify whitespace-normalized quotes against disk files; mark mismatches `[UNVERIFIED]`. |
+| **4** | **Deterministic-First PII Redaction Pipeline** | Under 25 ms / CPU | Regex + checksum rules (Luhn, IBAN, API keys/tokens) + span-offset masking with zero-diff verification on unmasked text (optional local NER sidecar when needed). |
+| **5** | **Lightweight Faithfulness Gate (`LettuceDetect-large`, 396M MIT, `arXiv:2502.17125`)** | 17-33 ms / Under 1 GB | Achieves **79.22% RAGTruth F1** at 396M params (matching 27B `Cloudflare/clef` at 1/68th the size; note that 9B `clef-flash` scores only 35.6% on RAGTruth and is skipped). Triggered only on outbound summaries and memory writes. |
 
-### 3.3 24×7 防记忆投毒与「第一天幻觉 → 第七天真理」防线
-1. **双层不可变存储**：**Tier 0**（原文件/邮件/快照只读存盘 + SHA-256，LLM 永不直接改写）与 **Tier 1**（Git 版本化结构化记忆，每条强制携带 `trust_tier ∈ {T0_USER_DIRECT, T1_VERIFIED_TOOL, T2_EXTERNAL_UNTRUSTED, T3_MODEL_INFERENCE}` + `provenance: {source_uri, source_sha256, exact_quote}` + `ttl_days`）。
-2. **三条不可违背存储铁律**：
-   - **禁止自举升级**：`T2`/`T3` 记录绝不可作为一手证据去生成新 `T1` 记忆或触发不可逆外发/删除动作；行动时必须回查 Tier 0 原文；
-   - **写时隔离 + 门禁（`AM-Sentry`）**：外部邮件/网页内容结构性禁止修改系统规则/偏好/`SKILL.md`，写入记忆前必过逐字子串 + `LettuceDetect` 门禁；
-   - **读时联检 + 夜间审计（防 `MemPoison` L2/L3 组合休眠投毒）**：检索出的一组记忆注入前联合扫描指令冲突与异常聚类密度；Tier 0 文件 SHA-256 变动自动令派生记忆失效；夜间后台跑一次免费本地巡检，向用户推送 5 行新记忆 Diff 摘要供 10 秒审批。
+### 3.3 Preventing Memory Poisoning
 
-### 3.4 剩余 10%–20% 认识论盲区：单卡 Colab G4 模型后训练配方（~180–260 CU）
-- **底座与参数布局**：`Qwen4-35B-A3B` 冻结全部 256 路由专家、Router、PLE 与视觉塔（零路由漂移），仅在 **250 个原生 BF16 稠密层**（`self_attn` + `linear_attn` + `shared_expert`）训 `r=32` LoRA（天然兼容 FP8 与 GGUF 导出）：
-  - **Stage 1（`F-DPO` `2601.03027` + `Context-DPO` `2412.15280`）**：`F-DPO` 曾将 Qwen3-8B 幻觉砍 5×（`0.424 → 0.084`）；混入 `RAGTruth`(MIT) + `Bi'anBench`(中英 CC-BY-SA) + `ConFiQA` 反事实冲突对 + 本地文件引证/回执对；
-  - **Stage 2（三元澄清 RLVR：`TruthRL` `2509.25760` + `Abstain-R1` `2604.17073`）**：验证通过 **`+1.0`**、缺失证据时准确指出缺什么信息而拒答 **`+0.35`**（空洞懒拒答 `0.0`，防过度拒答！）、编造/未过子串检查 **`-1.5 ~ -2.0`**；
-  - **Stage 3（`OpenJev-RLCD / PRDO` `2609.38850`）**：在后量化 `Q4_K_M` 上做未见域 OOD 校准，强制用 **AURC / Coverage@Risk / 回答集合 ECE** 当门禁，**严禁只追 NHR**（防止像 `colesmcintosh` HLE-MC 那样拒答 `96.7%` 刷出假 `97%` NHR）。
+1. **Two-tier storage:**
+   - **Tier-0 (Immutable raw sources):** Read-only source files/snapshots with SHA-256 hashes; never mutated by the LLM.
+   - **Tier-1 (Structured Git memory):** Every entry carries `trust_tier` (`T0_USER_DIRECT`, `T1_VERIFIED_TOOL`, `T2_EXTERNAL_UNTRUSTED`, `T3_MODEL_INFERENCE`), `provenance` (`source_uri`, `source_sha256`, `exact_quote`), and `ttl_days`.
+2. **Three invariants:**
+   - *No trust bootstrapping:* `T2`/`T3` entries cannot promote themselves to `T1` or authorize irreversible actions without re-checking Tier-0 raw files.
+   - *Write-time gating:* External messages/files cannot modify system rules or `SKILL.md`; memory writes must pass quote verification + `LettuceDetect`.
+   - *Source invalidation & diff review:* Hash changes in Tier-0 automatically invalidate derived memories; daily maintenance produces a short `git diff` summary for quick human review.
 
-### 3.5 反幻觉明确 `NO_GO`（别浪费时间的学术玩具）
-- **DoLa / CAD / CFG**：`CFG` 已被 `llama.cpp#10774` 官方删除；`CAD` 需要 2× 前向直接腰斩带宽且无 `llama.cpp` 支持；`DoLa` 脆弱且抗不住诱导；
-- **多采样语义熵（Semantic Entropy）**：5×–10× 慢，且在 4-bit 配对评测下 AUROC 跌破 `0.541`（`arXiv:2606.02628`）；
-- **开源隐藏层探针（Hidden-State Probes）**：`PARALLAX`（`arXiv:2605.17028`）戳穿 4/6 常用探针数据集存在提示词泄漏，去污染后多数退回随机猜测；
-- **`Cloudflare/clef-flash`（9B）当幻觉过滤器**：RAGTruth F1 仅 `35.6%`；
-- **`zkLLM` 零知识证明**：单次 180 秒且防不住语义幻觉。
+### 3.4 Post-Training Plan & Explicit Non-Goals
+
+- **Targeted LoRA adaptation:**
+  - Freeze routed experts/vision towers on MoE builds and train compact dense-layer LoRA adapters (`self_attn`, `linear_attn`, `shared_expert`) for clean GGUF export.
+  - **Stage A (Offline preference tuning):** Faithfulness & context DPO (*F-DPO* `arXiv:2601.03027` + *Context-DPO* `arXiv:2412.15280`) over RAGTruth, Bi'anBench, counterfactual conflicts, and local receipt/citation pairs.
+  - **Stage B (Calibrated abstention):** Ternary reward structure (*TruthRL* `arXiv:2509.25760` + *Abstain-R1* `arXiv:2604.17073`) rewarding verified answers, giving partial credit only for *specific* missing-evidence abstentions (0 reward for lazy refusals), and penalizing unsupported claims. Evaluate with **AURC / Coverage@Risk / ECE** (`arXiv:2609.38850`) on post-quantized GGUFs rather than raw refusal-inflated NHR.
+- **Explicit NO-GOs (skipped on purpose):**
+  - *Contrastive decoding (`DoLa` / `CAD` / `CFG`):* `CFG` was removed in `llama.cpp#10774`; `CAD` halves throughput via 2x forward passes.
+  - *Multi-sample Semantic Entropy:* 5x-10x latency overhead and drops near 0.54 AUROC under 4-bit quantization (`arXiv:2606.02628`).
+  - *Off-the-shelf hidden-state probes:* Vulnerable to prompt-template leakage (*PARALLAX*, `arXiv:2605.17028`).
 
 ---
 
-## 四、24×7 本地硬件物理账与「双档 + 三层」统一架构蓝图
+## 4. Hardware Budgets & Three-Tier Runtime
 
-### 4.1 真实 24×7 共存内存/显存/功耗预算表（与 Chrome / IDE 共存！）
+### 4.1 Real-World Coexistence Budgets (Alongside Browser + IDE)
 
-| 用户硬件 | OS + Chrome 共存基线 | **24×7 常驻预算（Tier -1 + 0）** | **按需唤醒峰值（Tier 1）** | 空闲 / 活跃功耗 | 客观适配机型 |
+> **Model note (as of 2026-12):** Official Qwen4 open weights currently start at `Qwen/Qwen4-35B-A3B` (MoE, 3B active), with sub-10B dense Qwen4 variants not yet released. Profile S (16 GB RAM) therefore uses **`Qwen3.5-9B`**, while Profile M (32 GB RAM / 12-16 GB VRAM) runs pruned/quantized **`Qwen4-35B-A3B`**.
+
+| Target Hardware | OS + Browser Baseline | Resident Budget (Tier -1 + Tier 0) | On-Demand Peak (Tier 1) | Idle / Active Power | Recommended Model Profile |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **16 GB 日用 MacBook / Mac Mini** | 7–10 GB（Wired 上限 ~11 GB） | `≤1.5–2.5 GB` | **`5–7.5 GB`**（无头专用机可达 10–11.5 GB） | `2–4 W` / `18–35 W` | **Profile S：`Qwen3.5-9B`（~6.5 GB Q4/MACaQ，原生视觉+中英+256K）**。**严禁在 16 GB 日用本硬塞 Qwen4！** |
-| **32 GB Mac（M4/M5）** | 8–12 GB（Wired ~21–24 GB） | `≤3–5 GB` | **`14–19 GB`** | `3–6 W` / `25–45 W` | **Profile M 黄金甜点：`Qwen4` `HOPE ≤25%`（~12.6 GB）+ `oMLX` 懒 `mmap` PLE + SSD 分层 KV**（30–50+ tok/s，风扇安静）。 |
-| **12 GB 显卡 PC（RTX 4070/5070）+ 32 GB 内存** | 8–12 GB RAM + 1.5 GB VRAM | **0 GB VRAM**（Tier 0 跑 CPU，或强杀 GPU 进程） | `~10.5 GB VRAM` + `12–16 GB RAM` | 整机 `40–70 W`（`llama-swap` 强杀压 GPU 到 P8 `10–12 W`） | **Profile S（`Qwen3.5-9B` 全驻显存 45–85 tok/s）** 或 Profile M 极限版（需 32 GB 内存扛 PLE）。 |
-| **16 GB 显卡 PC（RTX 5070 Ti）+ 32 GB 内存** | 8–12 GB RAM + 1.5 GB VRAM | **0 GB VRAM**（`llama-swap` 强杀） | **`13–14.5 GB VRAM`** + `12–15 GB RAM` | 同上（活跃 `250–300 W`） | **Windows/Linux 最强 Profile M**：`Qwen4` `HOPE ≤25%` + `MACaQ IQ3_S/IQ4_XS`（~12.6 GB）**100% 驻留 896 GB/s GDDR7 显存** + PLE 放 CPU 内存 → **`70–120+ tok/s`**！ |
+| **16 GB MacBook / Mac Mini** | 7-10 GB | **Under 1.5 GB** | **5-7.5 GB** | 2-4 W / 18-35 W | **Profile S:** `Qwen3.5-9B` (~6.5 GB Q4/MACaQ). Do not force 35B-A3B onto 16 GB daily drivers. |
+| **32 GB Mac (M-series)** | 8-12 GB | **Under 2.5 GB** | **14-19 GB** | 3-6 W / 25-45 W | **Profile M:** `Qwen4-35B-A3B` (<=25% HOPE pruned, ~12.6 GB) + `oMLX` lazy `mmap` PLE + SSD KV cache (30-50+ tok/s). |
+| **12 GB GPU PC + 32 GB RAM** | 8-12 GB RAM + 1.5 GB VRAM | **0 GB VRAM** (`llama-swap` kill) | ~10.5 GB VRAM + 12-16 GB RAM | 10-12 W GPU idle | **Profile S** (`Qwen3.5-9B` full VRAM, 45-85 tok/s) or **Profile M** with CPU-resident PLE. |
+| **16 GB GPU PC + 32 GB RAM** | 8-12 GB RAM + 1.5 GB VRAM | **0 GB VRAM** (`llama-swap` kill) | ~13-14.5 GB VRAM + 12-15 GB RAM | 10-12 W GPU idle / 250 W active | **Profile M:** Pruned/quantized `Qwen4-35B-A3B` (~12.6 GB) in VRAM + PLE in system RAM (70-120+ tok/s). |
 
-> **2026-12-06 官方小模型核查**：阿里目前仅开源了 **`Qwen/Qwen4-35B-A3B`**（无 4B/9B/14B）；因此 **Profile S（16 GB 日用本）的最佳双语多模态底座是 `Qwen3.5-9B`**，Tier 0 常驻看门狗可选 **`Qwen3.5-2B/4B` 或 `LFM3-1.7B`（~1.1 GB）+ `LettuceDetect-large`（396M）+ 轻量 `Clef` 决策头**。
+### 4.2 Three-Tier Execution Flow
 
-### 4.2 如何把我们已建的 5 个 P0 仓库拼成一套「世界级统一开源作品」？
-
-```text
-[触发面：Telegram / 微信 / CLI / FSEvents / Cron]
-                        │
-        ┌───────────────▼────────────────────────────────────────┐
-        │  Tier -1：极简 `pi` 守护外壳（<15 MB RAM, 0 W）          │
-        │  • ~1.4k 首轮上下文 + 4–5 核心工具 + 30-tok YAML 技能索引  │
-        │  • 0-LLM 预筛 + HMAC 工具回执 + 闭世界解析 + 子串引证校验   │
-        │  • Pi Durable 断点续跑 + OS 沙箱 + staging/ 审批队列     │
-        │  • 双层防投毒记忆（只读 Tier-0 + Git Markdown + SQLite）  │
-        └───────────────┬────────────────────────────────────────┘
-                        │（仅当需语义判断时）
-        ┌───────────────▼────────────────────────────────────────┐
-        │  Tier 0：常驻看门狗（<2 GB RAM, 20–50 ms, CPU/Metal）    │
-        │  • LettuceDetect-large (396M MIT) 写记忆/摘要忠实度门禁   │
-        │  • [#3 qwen4-clef-decider 轻量版] Qwen3.5-2B/4B + Clef   │
-        │    单次前向决策：是否唤醒 Tier 1 / 注入哪 2 个技能 / 隐私门禁 │
-        └───────────────┬────────────────────────────────────────┘
-                        │（深度文档/多模态/多步工作流；空闲 120s 自动卸载！）
-        ┌───────────────▼────────────────────────────────────────┐
-        │  Tier 1：休眠唤醒深度主权工兵（Mac oMLX / PC llama-swap）  │
-        │  • [#5 qwen4-ultra-quant] HOPE ≤25% + MACaQ/RCO + PLE    │
-        │    (32G Mac/16G GPU 用 Qwen4-27B; 16G 日用本用 Qwen3.5-9B)│
-        │  • [#1 pi-adapted + #2 efficient-think + 反幻觉 + #4 去AI味]│
-        │    联合 40 MB 稠密层 LoRA（短步高效 + 严拒编造 + 自然中文）  │
-        └────────────────────────────────────────────────────────┘
-```
-
-### 4.3 务实分期推进路径（零废话、每期独立可发布！）
-1. **Stage 0（0 GPU，1 周 — 最高 ROI）**：先搭 **`sovereign-pi` 确定性反幻觉 + 24×7 极简守护底座**（基于 `pi` + `Pi Durable` + HMAC 回执 + 逐字引证 + 3 阶段 PII 脱敏 + 双层防投毒记忆 + `LettuceDetect-large` + `oMLX`/`llama-swap` 休眠唤醒），并锁死 SHA-256 **本地主权助理评测集**（200 本地文件问答 + 100 闭集 PII + 50 Day1→Day7 投毒回放 + `RAGTruth`/`Bi'anBench`/`When2Call`）。
-2. **Stage 1（单卡 G4 ~50–120 CU — #5 精密轻量化先出爆款）**：跑通 `PLE Q8_0/IQ4_NL/Q2_K/Q1_0` 非污染对照 + `HOPE ≤25%` + 开源流式 `MACaQ + RCO`（产出 32 GB Mac / 16 GB 5070 Ti 完美甜点版 GGUF）。
-3. **Stage 2（单卡 G4 ~135 CU — #3 `Clef` 决策头双响炮）**：同套脚本训出 **Tier 0 极小看门狗（`Qwen3.5-2B/4B + JointSchemaHead`）** 与 **全网首发 `Qwen4-35B-A3B-Clef`（~295 MB 叠加包）**，直接接进 `pi` 的 `decisionModel` 钩子。
-4. **Stage 3（单卡 G4 ~180–300 CU — #1/#2/#4 + 反幻觉联合适配）**：在 250 稠密层训面向极简 `pi` 协议的 **Sovereign-Pi 联合 LoRA**（`F-DPO + Context-DPO` → 三元澄清 RLVR + 短步 `pi` 效率 + 中文去 AI 味），并在 **后量化 `Q4_K_M`/`MACaQ` GGUF** 上实机复测验收。
+1. **Tier -1 — Deterministic `pi` Daemon (under 15 MB RAM, ~0 W idle)**
+   - ~1.4k Turn-1 prompt overhead, 4-5 core tools, compact routine-specific prompts.
+   - 0-LLM event pre-filters, HMAC tool receipts, grammar-constrained tool calls, normalized quote checks, `Pi Durable` checkpoints, OS sandbox + `staging/` approval queue, and Git/SQLite memory.
+2. **Tier 0 — Lightweight Gatekeeper (under 1.5-2 GB RAM, CPU/Metal, 20-50 ms)**
+   - `LettuceDetect-large` (396M) faithfulness gate on memory writes and summaries.
+   - Tiny router (`Qwen3.5-2B/4B` or `LFM3-1.7B` with classification head) deciding whether an event needs Tier 1 wake-up and selecting only the 1-2 relevant routine schemas.
+3. **Tier 1 — On-Demand Worker (`oMLX` on Mac / `llama-swap` on PC, auto-unloads after 120s idle)**
+   - **Profile S (16 GB):** Task-tuned `Qwen3.5-9B`.
+   - **Profile M (32 GB / 16 GB GPU):** `Qwen4-35B-A3B` (<=25% HOPE pruning + MACaQ quantization + dense-layer task/grounding LoRA).
 
 ---
 
-## 五、未验证项（Unresolved）
-- `HOPE ≤25%` 剪枝 + `MACaQ IQ3_S/IQ4_XS` 叠加后，在 `RAGTruth` / `Bi'anBench` 与闭集 PII 任务上的精确幻觉增量需在 Stage 1 实机对照；
-- `Qwen3.5-2B/4B + JointSchemaHead` 看门狗与 `LettuceDetect-large` 在真实 24 小时个人日志回放中的误唤醒率与漏报率需 Stage 0/2 实测；
-- `Pi Durable` 与 `oMLX` SSD 分层 KV 缓存在 32 GB M5 Mac 72 小时连续休眠/唤醒压测下的真实内存水位与功耗曲线待 Stage 0 真机实录。
+## 5. Roadmap & Open Questions
+
+### Incremental Milestones
+- **Milestone 0 (Harness & Eval Baseline, 0 GPU):** Minimal `pi` daemon + `Pi Durable` + HMAC receipts + substring quote verifier + PII redactor + two-tier Git/SQLite memory + `oMLX`/`llama-swap` idle unload, locked against a reproducible local evaluation suite (local file Q&A, PII redaction, multi-day memory-poisoning replay, RAGTruth, When2Call).
+- **Milestone 1 (Quantization & Pruning Baseline):** Controlled ablations on `Qwen4-35B-A3B` (PLE quantization sensitivity + <=25% HOPE pruning + MACaQ) targeting 32 GB Macs and 16 GB GPUs.
+- **Milestone 2 (Tier-0 Router & Gatekeeper):** Train and benchmark the lightweight wake/routing head against 24-hour personal event logs.
+- **Milestone 3 (Task & Grounding LoRA):** Dense-layer F-DPO + calibrated abstention tuning for short-step `pi` routines, validated directly on post-quantized GGUF builds.
+
+### Open Questions Under Test
+- Exact hallucination and PII recall delta when combining <=25% HOPE expert pruning with `IQ3_S`/`IQ4_XS` MACaQ quantization on `Qwen4-35B-A3B`.
+- False-wake vs. missed-event rates of the Tier-0 router + `LettuceDetect-large` over 24-hour real-world filesystem/message logs.
+- 72-hour memory footprint and idle power curves of `Pi Durable` + `oMLX` SSD-tiered KV caching under repeated sleep/wake cycles on Apple Silicon.
