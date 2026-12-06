@@ -1,3 +1,5 @@
+> Working literature scan & rough architecture notes (drafted with LLM assistance, actively being validated).
+
 # 超轻量 24×7 本地主权助理全景深研（`pi` 极简改造 + 反幻觉底座 + 模型轻量化协同）
 
 > 核验日期：2026-12-06（北京时间，Asia/Shanghai）  

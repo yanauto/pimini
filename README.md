@@ -1,32 +1,22 @@
----
-license: apache-2.0
-language:
-  - en
-  - zh
-tags:
-  - local-agent
-  - sovereign-ai
-  - pi
-  - anti-hallucination
-  - experimental
----
+# PiMini
 
-# PiMini (`pimini`)
+> **Status:** Early research & architecture stage (2026-12). Sharing design notes, benchmarks, and dead ends openly as I build it out. Feedback and critiques are very welcome.
+>
+> **Links:** [GitHub](https://github.com/yanauto/pimini) · [Hugging Face](https://huggingface.co/yanauto/PiMini) · Apache-2.0
 
-> **About This Project / 项目说明**  
-> Hi! I'm a beginner exploring local AI agents and small-model optimization. Everything in **PiMini** is **experimental and exploratory**, built completely in public step by step — including dead ends, negative results, and real benchmarks. Feedback, critiques, issues, and suggestions are genuinely welcome!  
-> 你好！我是一名初学者，这里的所有内容都是**实验性、探究性**的开源探索，我会分阶段公开每一步的真实进展与踩坑记录。非常欢迎留言、提 Issue 或直接指点！
+Small local models struggle with massive codebases, and most agent frameworks burn 10k-14k tokens just to boot up.
 
-> **Status**: Active Open Research — Milestone Planning (2026-12-06)  
-> **GitHub**: https://github.com/yanauto/pimini  
-> **Hugging Face**: https://huggingface.co/yanauto/PiMini  
-> **License**: Apache-2.0
+**PiMini** goes the opposite way: a narrow, lightweight **24/7 local assistant** built for normal **16-32 GB Macs** and **12-16 GB GPU PCs**. It handles everyday files and local routines on your own machine without sending private data to the cloud.
 
-## What We Are Exploring
-**PiMini** aims to be a genuinely usable, **general-purpose, ultra-lightweight 24×7 local bot** for everyday 16–32 GB Macs and 12–16 GB GPU PCs — co-designed across:
-1. **Minimalist 24×7 `pi`-class software harness** (tiny Turn-1 context, idle sleep/unload so fans stay quiet, OS sandboxing & approval gates);
-2. **Deterministic anti-hallucination & memory-safety architecture** (tool execution receipts, verbatim source citation checks, provenance-tracked memory);
-3. **Co-adapted lightweight local models** tailored specifically for quiet, grounded, low-overhead local execution.
+## What I'm Building & Testing
 
-## Research & Architecture Notes
-- Full deep-research dossier (harness comparison, deterministic anti-hallucination stack, 24×7 memory safety, hardware sleep/wake physics): [docs/01-pimini-deep-research.md](./docs/01-pimini-deep-research.md)
+1. **Minimal `pi`-style agent harness**
+   Tiny Turn-1 prompt overhead, idle model unload so RAM stays free and fans stay quiet, plus OS sandboxing and hard approval gates before running anything risky.
+2. **Code-enforced grounding checks**
+   Instead of trusting a small model not to hallucinate, verify tool execution receipts in code, check exact quotes against local files, and track where stored memory entries actually came from.
+3. **Task-tuned small local models**
+   Lightweight local models (starting with small Qwen4 builds) fine-tuned specifically for scoped daily tasks rather than heavy coding or open-ended chat.
+
+## Design Notes
+
+- Architecture & prior-art notes (harness overhead comparison, grounding checks, memory safety, idle unload/wake): [docs/01-pimini-deep-research.md](./docs/01-pimini-deep-research.md)
