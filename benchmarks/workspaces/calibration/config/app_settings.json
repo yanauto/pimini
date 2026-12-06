@@ -1,0 +1,7 @@
+{
+  "workspace_name": "pinecrest_personal",
+  "backup_retention_days": 30,
+  "theme": "solarized-light",
+  "auto_sync": false,
+  "currency_default": "USD"
+}

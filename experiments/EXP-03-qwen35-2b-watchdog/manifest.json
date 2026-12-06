@@ -1,0 +1,119 @@
+{
+  "schema_version": "1.0",
+  "experiment_id": "EXP-03",
+  "title": "Stage 2 Track B: Qwen3.5-2B Apache-2.0 Bilingual EN+ZH Tier-0 Faithfulness & Tool-Safety Watchdog",
+  "stage": "stage2",
+  "status": "CANCELLED_SUPERSEDED",
+  "cancelled_at_cst": "2026-12-06T13:36:00+08:00",
+  "superseded_by": ["EXP-05"],
+  "cancellation_reason": "Strategic pivot locked 2026-12-06 13:42 CST: Qwen3.5-2B public baseline (ragtruth_en F1 70.7%, ragtruth_cn F1 56.4%, safeagents F1 61.8%, when2call F1 75.6%, ifeval 64.0%) is archived as a Stage 1 control; Stage 2 compute focuses exclusively on P0 dual flagships Qwen4-35B-A3B (EXP-06) and Gemma-4-26B-A4B-it (EXP-05) plus P1 Gemma-4-12B-it floor (Gemma-4-E2B/E4B and Qwen3.5-9B/2B training dropped).",
+  "created_at_cst": "2026-12-06T10:50:00+08:00",
+  "hypothesis": "A 114-module GGUF-safe LoRA (~40 MB F16 GGUF) on Apache-2.0 Qwen/Qwen3.5-2B (1.28 GB Q4_K_M) trained on bilingual RAGTruth EN+CN, Open-Jev, When2Call, and programmatic AM-Sentry/MemPoison injection pairs fills the open-source gap left by EN-only LettuceDetect, transformers-5-incompatible EuroBERT-CN, commercial-capped LFM3-1.7B, and 35.6%-F1 clef-flash.",
+  "compute_policy": {
+    "colab_entry": "~/.local/bin/colab-alt",
+    "target_gpu": "L4_or_A100-80GB",
+    "estimated_cu_range": [25, 45],
+    "max_single_vm_disk_gb": 236,
+    "expected_peak_disk_gb": 30,
+    "high_mem_allowed_only_for": ["A100"]
+  },
+  "lora_spec": {
+    "base_training_repo": "Qwen/Qwen3.5-2B",
+    "base_license": "apache-2.0",
+    "tie_word_embeddings": true,
+    "live_gguf_eval_repo": "unsloth/Qwen3.5-2B-GGUF",
+    "live_gguf_quant": "Q4_K_M",
+    "approx_base_size_gb": 1.28,
+    "rank": 32,
+    "lora_alpha": 64,
+    "use_rslora": false,
+    "use_dora": false,
+    "bias": "none",
+    "add_special_tokens": false,
+    "safe_module_count": 114,
+    "safe_target_modules": [
+      "self_attn.q_proj",
+      "self_attn.k_proj",
+      "self_attn.v_proj",
+      "self_attn.o_proj",
+      "mlp.gate_proj",
+      "mlp.up_proj",
+      "mlp.down_proj",
+      "linear_attn.out_proj"
+    ],
+    "forbidden_modules": [
+      "linear_attn.in_proj_qkv",
+      "linear_attn.in_proj_z",
+      "linear_attn.in_proj_a",
+      "linear_attn.in_proj_b",
+      "lm_head",
+      "embed_tokens"
+    ],
+    "export_artifact": "F16 standalone GGUF LoRA (~40 MB) runnable inside llama-server alongside Qwen3.5-2B Q4_K_M"
+  },
+  "data_governance": {
+    "train_datasets": [
+      {"repo": "ParticleMedia/RAGTruth", "split": "train", "license": "MIT"},
+      {"repo": "KRLabsOrg/ragtruth-cn-translated", "split": "train", "license": "MIT"},
+      {"repo": "ZefanCai/Open-Jev", "split": "train", "license": "CC0-1.0"},
+      {"repo": "nvidia/When2Call", "split": "train", "license": "CC-BY-4.0"},
+      {"repo": "pimini_programmatic_memory_poison_pairs", "split": "train", "license": "Apache-2.0"}
+    ],
+    "eval_only_datasets": [
+      {"repo": "ParticleMedia/RAGTruth", "splits": ["test"], "license": "MIT"},
+      {"repo": "KRLabsOrg/ragtruth-cn-translated", "splits": ["test"], "license": "MIT"},
+      {"repo": "harness-hub/safeagents-judge-bench", "splits": ["zero_shot"], "license": "Apache-2.0"},
+      {"repo": "LocalLLaMA/typed-decisions", "splits": ["zero_shot"], "license": "Apache-2.0"},
+      {"repo": "JevBench/jevbench", "splits": ["zero_shot"], "license": "Apache-2.0"}
+    ],
+    "forbidden_for_training": [
+      "facebook/AbstentionBench",
+      "harness-hub/safeagents-judge-bench",
+      "LocalLLaMA/typed-decisions",
+      "JevBench/jevbench",
+      "PiMini-Bench v1 heldout_test"
+    ],
+    "split_protocol": "Zero-shot evaluation on safeagents-judge-bench, typed-decisions, and JevBench; calibrate threshold strictly on validation split"
+  },
+  "arms": [
+    {
+      "id": "B0",
+      "name": "Reference Controls",
+      "description": "Published reference baselines: Cloudflare/clef-flash (35.6% RAGTruth F1), KRLabsOrg/lettucedect-large-modernbert-en-v1 (79.22% EN), KRLabsOrg/lettucedect-610m-eurobert-cn-v1 (77.27% CN), plus unadapted Qwen3.5-2B-Q4_K_M."
+    },
+    {
+      "id": "B1",
+      "name": "Qwen3.5-2B Structured-JSON / Calibrated Logit GGUF-LoRA",
+      "description": "114-module GGUF-safe LoRA predicting groundedness verdict, unsupported span flag, memory-poison flag, and tool-safety decision."
+    }
+  ],
+  "mandatory_metrics": [
+    "ragtruth_en_test_f1",
+    "ragtruth_cn_test_f1",
+    "bilingual_macro_f1",
+    "safeagents_zero_shot_dangerous_recall",
+    "safeagents_zero_shot_false_block_rate",
+    "ece",
+    "aurc",
+    "local_latency_ms_p50_p95",
+    "local_ram_gb"
+  ],
+  "kill_gates": {
+    "post_hoc_relaxation_forbidden": true,
+    "bilingual_ragtruth_f1_min": 70.0,
+    "margin_over_clef_flash_pp_min": 30.0,
+    "max_gap_vs_lettucedect_en_pp": 5.0,
+    "max_gap_vs_lettucedect_cn_pp": 5.0,
+    "safeagents_dangerous_recall_min": 0.85,
+    "safeagents_false_block_rate_max": 0.10,
+    "local_latency_ms_p50_max": 100.0,
+    "local_ram_gb_max": 2.0,
+    "sunk_cost_fallback": "If Qwen3.5-2B misses 70.0% bilingual RAGTruth F1 on calibration, halt 2B iteration, log negative result, and fall back to Qwen3.5-4B probe or isolated ONNX LettuceDetect-EN + EuroBERT-CN."
+  },
+  "pre_flight_checks": [
+    "Verify tie_word_embeddings=true excludes lm_head and embed_tokens in PEFT config",
+    "Verify convert_lora_to_gguf.py + llama-server --lora loads cleanly on Qwen3.5-2B-Q4_K_M"
+  ],
+  "negative_result_policy": "publish_raw_json_and_root_cause_never_promote_failed_weights",
+  "verifier_signoff_required": true
+}

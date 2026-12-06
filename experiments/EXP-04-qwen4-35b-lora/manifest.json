@@ -1,0 +1,134 @@
+{
+  "schema_version": "1.0",
+  "experiment_id": "EXP-04",
+  "title": "Stage 2 Track C (Conditional): Qwen4-35B-A3B-FP8 190-Module Safe GGUF-LoRA vs Gemma-4-26B-A4B QAT Control",
+  "stage": "stage2",
+  "status": "CANCELLED_SUPERSEDED",
+  "cancelled_at_cst": "2026-12-06T13:36:00+08:00",
+  "superseded_by": ["EXP-06"],
+  "cancellation_reason": "Expanded and superseded by EXP-06 (full Qwen4-35B-A3B multi-quant cliff matrix UD-IQ2_S/UD-IQ3_S/UD-IQ4_XS/UD-Q4_K_M + 190-module safe GGUF-LoRA re-verified across quant tiers).",
+  "created_at_cst": "2026-12-06T10:50:00+08:00",
+  "hypothesis": "If unadapted Profile M models leave a meaningful groundedness/abstention gap under the Stage 1 harness, transferring ONLY the winning EXP-02 recipe to Qwen/Qwen4-35B-A3B-FP8 restricted to its 190 GGUF-LoRA-safe dense layers produces a ~60 MB drop-in F16 GGUF LoRA that loads cleanly onto published merged-tensor Qwen4 GGUFs (UD-IQ3_S + --lazy-mode on) and beats both unadapted Qwen4 and Gemma-4-26B-A4B QAT.",
+  "compute_policy": {
+    "colab_entry": "~/.local/bin/colab-alt",
+    "target_gpu": "G4",
+    "estimated_cu_range": [70, 125],
+    "control_shootout_budget_cu_max": 20,
+    "max_single_vm_disk_gb": 236,
+    "expected_peak_disk_gb": 135,
+    "high_mem_allowed": false,
+    "disk_safety_rule": "NEVER download 113.65 GB BF16 Qwen4-35B-A3B or merge full weights on Colab 236 GB disk; train exclusively on 60.18 GB Qwen4-35B-A3B-FP8 with torch.amp.autocast(bfloat16) disabled."
+  },
+  "lora_spec": {
+    "base_training_repo": "Qwen/Qwen4-35B-A3B-FP8",
+    "base_license": "apache-2.0",
+    "live_gguf_eval_repo": "unsloth/Qwen4-35B-A3B-GGUF",
+    "live_gguf_quant": "UD-IQ3_S",
+    "lazy_mode_required": true,
+    "rank": 32,
+    "lora_alpha": 64,
+    "use_rslora": false,
+    "use_dora": false,
+    "bias": "none",
+    "add_special_tokens": false,
+    "disable_bf16_autocast_on_sm120": true,
+    "safe_module_count": 190,
+    "safe_target_modules": [
+      "self_attn.q_proj",
+      "self_attn.k_proj",
+      "self_attn.v_proj",
+      "self_attn.o_proj",
+      "linear_attn.out_proj",
+      "mlp.shared_expert.gate_proj",
+      "mlp.shared_expert.up_proj",
+      "mlp.shared_expert.down_proj"
+    ],
+    "forbidden_modules": [
+      "linear_attn.in_proj_qkv",
+      "linear_attn.in_proj_z",
+      "linear_attn.in_proj_a",
+      "linear_attn.in_proj_b",
+      "hc_attn_down",
+      "hc_attn_inject",
+      "hc_ffn_down",
+      "hc_ffn_inject",
+      "mlp.experts",
+      "mlp.gate",
+      "lm_head",
+      "embed_tokens"
+    ],
+    "export_artifact": "F16 standalone GGUF LoRA (~60 MB) verified via llama-server --lora on unsloth/ggml-org merged-tensor Qwen4 GGUF"
+  },
+  "data_governance": {
+    "recipe_source": "Transfer ONLY the winning recipe from EXP-02 (F-DPO+TAPS vs Abstain-R1 RLVR)",
+    "train_datasets": [
+      {"repo": "ParticleMedia/RAGTruth", "split": "train", "license": "MIT"},
+      {"repo": "KRLabsOrg/ragtruth-cn-translated", "split": "train", "license": "MIT"},
+      {"repo": "RajMaheshwari/ConFiQA", "split": "train", "license": "MIT"},
+      {"repo": "nvidia/When2Call", "split": "train", "license": "CC-BY-4.0"},
+      {"repo": "pimini_programmatic_receipt_citation_pairs", "split": "train", "license": "Apache-2.0"}
+    ],
+    "eval_only_datasets": [
+      {"repo": "PiMini-Bench v1", "splits": ["calibration", "heldout_test"], "license": "Apache-2.0"},
+      {"repo": "facebook/AbstentionBench", "splits": ["eval_only"], "license": "CC-BY-NC-4.0"},
+      {"repo": "google/IFEval", "splits": ["test"], "license": "Apache-2.0"},
+      {"repo": "gorilla-llm/Berkeley-Function-Calling-Leaderboard", "splits": ["eval"], "license": "Apache-2.0"}
+    ],
+    "forbidden_eval_benchmarks": ["wikitext-2"],
+    "forbidden_for_training": [
+      "facebook/AbstentionBench",
+      "Bi'anBench",
+      "PiMini-Bench v1 heldout_test"
+    ]
+  },
+  "arms": [
+    {
+      "id": "C0-Qwen4",
+      "name": "Control: Unadapted Qwen4-35B-A3B UD-IQ3_S + Lazy PLE + PiMini Harness",
+      "description": "18.29 GB trunk + 11.52 GB lazy-mmap PLE under Stage 1 deterministic harness."
+    },
+    {
+      "id": "C0-Gemma4",
+      "name": "Control: Unadapted google/gemma-4-26B-A4B-it-qat-q4_0-gguf + PiMini Harness",
+      "description": "14.44 GB official QAT Q4_0 Apache-2.0 Profile M competitor under Stage 1 deterministic harness."
+    },
+    {
+      "id": "C1-Qwen4-LoRA",
+      "name": "Conditional: Qwen4-35B-A3B 190-Module Safe GGUF-LoRA + PiMini Harness",
+      "description": "Trained ONLY if C0-Qwen4 leaves headroom (<=92% groundedness or >=3% hallucination) and EXP-02 produces a clear winning recipe."
+    }
+  ],
+  "mandatory_metrics": [
+    "groundedness_abstention_f1_live_iq3s",
+    "aurc_live_iq3s",
+    "coverage_at_risk_5_10_20_live_iq3s",
+    "ece_live_iq3s",
+    "false_refusal_rate_frr_live_iq3s",
+    "ifeval_score_live_iq3s",
+    "bfcl_score_live_iq3s",
+    "peak_vram_gb_and_disk_gb",
+    "paired_bootstrap_95ci_vs_c0"
+  ],
+  "kill_gates": {
+    "post_hoc_relaxation_forbidden": true,
+    "conditional_skip_training_if_c0_groundedness_gt": 0.92,
+    "conditional_skip_training_if_c0_hallucination_lt": 0.03,
+    "primary_win_condition": "either groundedness_abstention_f1_gain_pp >= 6.0 OR aurc_relative_reduction_pct >= 20.0 on live UD-IQ3_S llama-server --lora vs C0-Qwen4",
+    "groundedness_abstention_f1_gain_pp_min": 6.0,
+    "aurc_relative_reduction_pct_min": 20.0,
+    "frr_increase_pp_max": 3.0,
+    "ifeval_regression_pp_max": 2.0,
+    "bfcl_regression_pp_max": 2.0,
+    "gguf_lora_load_errors_exact": 0,
+    "peak_disk_gb_max": 200.0
+  },
+  "pre_flight_checks": [
+    "EXP-02 winning recipe selected and audited PASS by verifier",
+    "Control shootout C0-Qwen4 vs C0-Gemma4 completed within <=20 CU",
+    "Synthetic isomorphic qwen4exp merged-tensor GGUF + convert_lora_to_gguf.py + llama-server --lora unit test passes on Colab L4",
+    "10-step Blackwell sm_120 FP8 backward smoke test passes on G4 with zero NaNs and autocast(bf16) disabled",
+    "scripts/colab_alt_ops.py disk-check confirms >=140 GB free on /content"
+  ],
+  "negative_result_policy": "publish_raw_json_and_root_cause_never_promote_failed_weights",
+  "verifier_signoff_required": true
+}

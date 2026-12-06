@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pimini"
+version = "0.1.0"
+description = "Ultra-lean 24x7 local personal assistant harness with OS sandboxing, deterministic grounding, and hard approval gates."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.12"
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+pimini = "pimini.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["pimini*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

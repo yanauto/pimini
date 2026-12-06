@@ -1,0 +1,13 @@
+HARBOR ENERGY CO. - MONTHLY ELECTRIC STATEMENT
+Account Holder: Maya Lin
+Account Number: HE-48219
+Meter ID: MTR-7741
+Service Address: 418 Cedar Terrace, Apt 3B, Seattle, WA
+Billing Period: 2025-03-01 to 2025-03-31
+Total Electricity Usage: 412 kWh
+Energy Charge: $74.20
+Delivery & Grid Fee: $13.25
+Total Amount Due: $87.45
+Payment Due Date: 2025-04-12
+Late Payment Fee (if unpaid after due date): $9.50
+Auto-Pay Status: Disabled

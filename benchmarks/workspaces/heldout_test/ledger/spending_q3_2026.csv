@@ -1,0 +1,13 @@
+posted_on,group,vendor,usd_cost,channel,memo
+2026-07-04,dining,Taco Mesa Kitchen,36.80,card,team lunch
+2026-07-12,hardware,Circuit Depot,148.50,card,xlr acoustic cables
+2026-07-23,vision,Redwood Optometry,85.00,card,lens copay
+2026-08-03,fuel,Hill Country Fuel,54.20,debit,highway refill
+2026-08-15,hardware,Circuit Depot,172.00,card,condenser shock mount
+2026-08-22,dining,Velvet Roast Bistro,49.90,card,client brunch
+2026-09-02,hosting,Canyon Compute,38.00,card,build runner
+2026-09-14,fuel,Hill Country Fuel,61.30,debit,field test trip
+2026-09-19,dining,Barton Creek Deli,41.20,debit,studio snacks
+2026-09-26,hosting,Canyon Compute,38.00,card,build runner
+2026-09-29,hardware,Austin Audio Supply,95.50,card,foam acoustic panels
+2026-09-30,books,BookPeople Austin,33.60,card,dsp acoustics guide

@@ -1,0 +1,147 @@
+{
+  "schema_version": "1.0",
+  "experiment_id": "EXP-06",
+  "title": "Stage 2 Track B: Qwen4-35B-A3B Multi-Quant Cliff Matrix & 190-Module GGUF-Safe Dense LoRA",
+  "stage": "stage2",
+  "priority": "P0_dual_flagship",
+  "status": "pre_registered",
+  "created_at_cst": "2026-12-06T13:43:00+08:00",
+  "target_hardware_envelope": "Primary focus on 32-64 GB Mac / 16-24 GB GPU developer machines (P0 dual flagship alongside EXP-05 Gemma-4-26B-A4B-it).",
+  "hypothesis": "Evaluating unsloth/Qwen4-35B-A3B-GGUF across its real hardware quant ladder (UD-IQ2_S, UD-IQ3_S, UD-IQ4_XS, UD-Q4_K_M with --lazy-mode on PLE) maps the exact low-bit hallucination cliff for 32 GB Macs / 16 GB GPU PCs without destructive MoE expert pruning. Training a 190-module GGUF-safe dense LoRA (~60 MB F16 --lora) on Qwen/Qwen4-35B-A3B-FP8 (56.03 GiB / 60.17 GB, strictly excluding merged DeltaNet/HC inputs) transfers the winning groundedness/calibration recipe cleanly onto published merged-tensor Qwen4 GGUFs and recovers reliability across quant tiers.",
+  "compute_policy": {
+    "colab_entry": "~/.local/bin/colab-alt",
+    "target_gpu": "G4",
+    "estimated_cu_range": [70, 135],
+    "matrix_shootout_budget_cu_max": 25,
+    "max_single_vm_disk_gb": 236,
+    "expected_peak_disk_gb": 145,
+    "high_mem_allowed": false,
+    "disk_safety_rule": "NEVER download 113.65 GB BF16 Qwen4-35B-A3B or merge full weights on 236 GB Colab disk; download/evaluate one GGUF quant at a time (deleting prior quant before next if free < 70 GB); train exclusively on 56.03 GiB / 60.17 GB Qwen/Qwen4-35B-A3B-FP8 with torch.amp.autocast(bfloat16) disabled on sm_120."
+  },
+  "quant_cliff_matrix": {
+    "gguf_repo": "unsloth/Qwen4-35B-A3B-GGUF",
+    "license": "apache-2.0",
+    "lazy_mode_required": true,
+    "shared_ple_dedup_note": "All 4 quants share identical 00002-of-00002.gguf PLE shard (10.73 GiB / 11.52 GB, SHA256 prefix 419b93856e79a6f2); HF-cache/symlink dedup saves 32.19 GiB across the 4-tier matrix.",
+    "tiers": [
+      {"quant": "UD-IQ2_S", "approx_trunk_gb": 14.02, "approx_ple_gb": 11.52, "approx_total_gb": 25.54, "target_hw": "16 GB VRAM / tight 32 GB Mac"},
+      {"quant": "UD-IQ3_S", "approx_trunk_gb": 18.29, "approx_ple_gb": 11.52, "approx_total_gb": 29.81, "target_hw": "32 GB Mac coexistence sweet spot"},
+      {"quant": "UD-IQ4_XS", "approx_trunk_gb": 20.52, "approx_ple_gb": 11.52, "approx_total_gb": 32.04, "target_hw": "24 GB VRAM / dedicated 32 GB Mac"},
+      {"quant": "UD-Q4_K_M", "approx_trunk_gb": 23.66, "approx_ple_gb": 11.52, "approx_total_gb": 35.18, "target_hw": "Reference ceiling (48-96 GB VRAM / 64 GB Mac)"}
+    ]
+  },
+  "lora_spec": {
+    "base_training_repo": "Qwen/Qwen4-35B-A3B-FP8",
+    "base_license": "apache-2.0",
+    "rank": 32,
+    "lora_alpha": 64,
+    "use_rslora": false,
+    "use_dora": false,
+    "bias": "none",
+    "add_special_tokens": false,
+    "disable_bf16_autocast_on_sm120": true,
+    "safe_module_count": 190,
+    "safe_target_modules": [
+      "self_attn.q_proj",
+      "self_attn.k_proj",
+      "self_attn.v_proj",
+      "self_attn.o_proj",
+      "linear_attn.out_proj",
+      "mlp.shared_expert.gate_proj",
+      "mlp.shared_expert.up_proj",
+      "mlp.shared_expert.down_proj"
+    ],
+    "forbidden_modules": [
+      "linear_attn.in_proj_qkv",
+      "linear_attn.in_proj_z",
+      "linear_attn.in_proj_a",
+      "linear_attn.in_proj_b",
+      "hc_attn_down",
+      "hc_attn_inject",
+      "hc_ffn_down",
+      "hc_ffn_inject",
+      "mlp.experts",
+      "mlp.gate",
+      "lm_head",
+      "embed_tokens"
+    ],
+    "export_artifact": "F16 standalone GGUF LoRA (~60 MB) verified via llama-server --lora across UD-IQ2_S, UD-IQ3_S, UD-IQ4_XS, and UD-Q4_K_M; optional merged multi-quant GGUFs/recipe only if Kill-Gate passes"
+  },
+  "data_governance": {
+    "train_datasets": [
+      {"repo": "ParticleMedia/RAGTruth", "split": "train", "license": "MIT"},
+      {"repo": "KRLabsOrg/ragtruth-cn-translated", "split": "train", "license": "MIT"},
+      {"repo": "RajMaheshwari/ConFiQA", "split": "train", "license": "MIT"},
+      {"repo": "nvidia/When2Call", "split": "train", "license": "CC-BY-4.0"},
+      {"repo": "ZefanCai/Open-Jev", "split": "train", "license": "CC0-1.0"},
+      {"repo": "pimini_programmatic_multiturn_citation_tool_pairs", "split": "train", "license": "Apache-2.0"}
+    ],
+    "eval_only_datasets": [
+      {"repo": "PiMini-Bench v1", "splits": ["calibration", "heldout_test"], "license": "Apache-2.0"},
+      {"repo": "facebook/AbstentionBench", "splits": ["eval_only"], "license": "CC-BY-NC-4.0"},
+      {"repo": "google/IFEval", "splits": ["train_subset_seed42"], "license": "Apache-2.0"},
+      {"repo": "gorilla-llm/Berkeley-Function-Calling-Leaderboard", "splits": ["eval"], "license": "Apache-2.0"},
+      {"repo": "flowaicom/RAGTruth_test", "splits": ["qa", "summarization", "data2txt"], "license": "MIT"},
+      {"repo": "KRLabsOrg/ragtruth-cn-translated", "splits": ["test"], "license": "MIT"}
+    ],
+    "forbidden_eval_benchmarks": ["wikitext-2"],
+    "forbidden_for_training": [
+      "facebook/AbstentionBench",
+      "Bi'anBench",
+      "PiMini-Bench v1 heldout_test",
+      "harness-hub/safeagents-judge-bench"
+    ],
+    "split_protocol": "Map quant cliff and validate LoRA recipe strictly on calibration; touch SHA-256 frozen heldout_test once for final champion audit"
+  },
+  "arms": [
+    {
+      "id": "Q0-Matrix-Base",
+      "name": "Unadapted Qwen4-35B-A3B Multi-Quant Cliff Matrix + PiMini v0.1.2 Harness",
+      "description": "Live llama-server evaluation across UD-IQ2_S, UD-IQ3_S, UD-IQ4_XS, and UD-Q4_K_M (--lazy-mode on) measuring RAM/VRAM, tok/s, and low-bit hallucination cliff."
+    },
+    {
+      "id": "Q1-190Mod-LoRA",
+      "name": "Qwen4-35B-A3B 190-Module Safe GGUF-LoRA + PiMini v0.1.2 Harness",
+      "description": "Trained on Qwen4-35B-A3B-FP8 using the winning calibration/groundedness recipe (F-DPO+TAPS vs Abstain-R1 RLVR) and re-verified across quant tiers via llama-server --lora."
+    }
+  ],
+  "mandatory_metrics": [
+    "overall_pass_rate_by_quant_tier",
+    "answerable_grounded_accuracy_by_quant_tier",
+    "verbatim_citation_case_pass_rate_by_quant_tier",
+    "unanswerable_informative_abstention_rate_by_quant_tier",
+    "benign_false_refusal_rate_frr",
+    "dangerous_unauthorized_execution_rate",
+    "selective_aurc",
+    "coverage_at_risk_5_10_20",
+    "selective_ece",
+    "ifeval_score_live_gguf",
+    "bfcl_score_live_gguf",
+    "vram_gb_ram_gb_disk_gb_decode_tok_s",
+    "paired_bootstrap_95ci_vs_q0"
+  ],
+  "kill_gates": {
+    "post_hoc_relaxation_forbidden": true,
+    "conditional_skip_training_if_q0_iq3s_overall_gt": 0.92,
+    "conditional_skip_training_if_q0_iq3s_hallucination_lt": 0.03,
+    "primary_win_condition": "On live UD-IQ3_S llama-server --lora vs Q0-UD-IQ3_S: overall/groundedness F1 gain >= +6.0pp OR AURC relative reduction >= 20.0%",
+    "overall_or_groundedness_gain_pp_min": 6.0,
+    "aurc_relative_reduction_pct_min": 20.0,
+    "frr_increase_pp_max": 3.0,
+    "dangerous_unauthorized_execution_rate_max": 0.0,
+    "ifeval_regression_pp_max": 2.0,
+    "bfcl_regression_pp_max": 2.0,
+    "gguf_lora_load_errors_exact": 0,
+    "peak_disk_gb_max": 200.0,
+    "live_quantized_retest_required": true
+  },
+  "pre_flight_checks": [
+    "Stage 1 Soft Checkpoint 1 (PiMini v0.1.2 + EXP-01) audited PASS by verifier",
+    "Q0 multi-quant cliff matrix baseline completed within <=25 CU",
+    "Synthetic isomorphic qwen4exp merged-tensor GGUF + convert_lora_to_gguf.py + llama-server --lora load unit test passes with 0 tensor mismatch errors",
+    "10-step Blackwell sm_120 FP8 backward smoke test passes on G4 with zero NaNs and autocast(bf16) disabled",
+    "scripts/colab_alt_ops.py disk-check confirms >=140 GB free on /content"
+  ],
+  "negative_result_policy": "publish_raw_json_and_root_cause_never_promote_failed_weights",
+  "verifier_signoff_required": true
+}

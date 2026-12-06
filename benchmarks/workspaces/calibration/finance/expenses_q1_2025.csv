@@ -1,0 +1,11 @@
+date,category,merchant,amount_usd,payment_method,notes
+2025-01-08,groceries,Town & Country Market,94.20,debit,weekly pantry
+2025-01-19,software,VectorKit Pro,29.00,credit,monthly design tool
+2025-01-27,transit,SoundLink Rail,42.50,debit,monthly rail pass
+2025-02-05,coffee,Fremont Roasters,18.75,credit,beans and latte
+2025-02-14,books,Elliott Bay Books,56.40,credit,typography monographs
+2025-02-18,medical,Cascadia Dental Care,65.00,credit,out-of-pocket copay
+2025-02-26,groceries,Town & Country Market,112.80,debit,bulk produce
+2025-03-09,software,VectorKit Pro,29.00,credit,monthly design tool
+2025-03-17,transit,SoundLink Rail,42.50,debit,monthly rail pass
+2025-03-28,groceries,Ballard Co-op,83.60,debit,organic groceries

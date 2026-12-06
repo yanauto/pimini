@@ -1,0 +1,5 @@
+tx_date,label,usd_amount,state
+2026-08-02,Calibration Mic,119.00,settled
+2026-08-06,"Broken quote entry,27.80,settled
+2026-08-11,Patch Bay,88.00,settled,STRAY_A,STRAY_B
+2026-08-19,Studio Chair,UNPARSED_VAL,open

@@ -1,0 +1,162 @@
+{
+  "schema_version": "1.0",
+  "experiment_id": "EXP-05",
+  "title": "Stage 2 P0/P1 Track: Gemma-4-26B-A4B-it (P0 Flagship) & Gemma-4-12B-it (P1 16 GB Floor) Multi-Quant Matrix & Anti-Lazy-Agent GGUF-LoRA",
+  "stage": "stage2",
+  "priority": "P0_dual_flagship_with_P1_12B_floor",
+  "status": "pre_registered",
+  "created_at_cst": "2026-12-06T13:43:00+08:00",
+  "target_hardware_envelope": "Primary focus on 32-64 GB Mac / 16-24 GB GPU developer machines (P0: Gemma-4-26B-A4B-it); 16 GB Mac / 12 GB GPU compatibility floor via zero-training benchmark first (P1: Gemma-4-12B-it). Gemma-4-E2B and Gemma-4-E4B are DROPPED (zero Stage 2 compute).",
+  "hypothesis": "Gemma-4-26B-A4B-it (official QAT q4_0 14.44 GB + Q6_K/Q8_0, Apache-2.0) is the strongest unpruned 32 GB Mac / 16 GB GPU alternative to Qwen4-35B-A3B, but community reports flag multi-turn 'lazy agent' early-stopping in tool loops. Measuring the Gemma-4-26B-A4B-it (P0) and Gemma-4-12B-it (P1) multi-quant matrices under PiMini v0.1.2 quantifies real early-stopping and calibration gaps; training a standard unmerged GGUF-LoRA (q/k/v/o_proj + dense/shared projections, no lm_head/embed_tokens) on permissive groundedness, abstention, and multi-turn tool-completion traces eliminates early stopping and improves live-GGUF groundedness/AURC without degrading IFEval/BFCL or inflating FRR.",
+  "compute_policy": {
+    "colab_entry": "~/.local/bin/colab-alt",
+    "target_gpu": "G4_or_A100-80GB",
+    "estimated_cu_range": [45, 95],
+    "max_single_vm_disk_gb": 236,
+    "expected_peak_disk_gb": 115,
+    "high_mem_allowed_only_for": ["A100"]
+  },
+  "hardware_quant_matrix": [
+    {
+      "priority": "P0_FLAGSHIP",
+      "tier": "Profile M (32-64 GB Mac / 16-24 GB GPU)",
+      "base_repo": "google/gemma-4-26B-A4B-it",
+      "official_qat_gguf": "google/gemma-4-26B-A4B-it-qat-q4_0-gguf",
+      "official_qat_filename": "gemma-4-26B_q4_0-it.gguf",
+      "approx_qat_gb": 14.44,
+      "unsloth_qat_gguf": "unsloth/gemma-4-26B-A4B-it-qat-GGUF (gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf, 13.27 GiB)",
+      "multi_quant_repo": "unsloth/gemma-4-26B-A4B-it-GGUF (UD-Q4_K_M 15.78 GiB, UD-Q6_K 21.58 GiB, Q8_0 25.02 GiB)",
+      "license": "apache-2.0",
+      "quants_to_evaluate": ["official_qat_q4_0", "UD-Q4_K_XL_qat", "UD-Q6_K", "Q8_0"],
+      "training_scope": "Primary Stage 2 P0 LoRA target alongside EXP-06 Qwen4-35B-A3B"
+    },
+    {
+      "priority": "P1_COMPATIBILITY_FLOOR",
+      "tier": "Profile S-Main (16 GB Mac / 12 GB GPU)",
+      "base_repo": "google/gemma-4-12B-it",
+      "official_qat_gguf": "google/gemma-4-12B-it-qat-q4_0-gguf",
+      "official_qat_filename": "gemma-4-12b-it-qat-q4_0.gguf",
+      "approx_qat_gb": 6.98,
+      "multi_quant_repo": "unsloth/gemma-4-12b-it-GGUF (Q4_K_M 6.63 GiB, Q6_K 9.11 GiB, Q8_0 11.80 GiB)",
+      "license": "apache-2.0",
+      "quants_to_evaluate": ["official_qat_q4_0", "Q6_K", "Q8_0"],
+      "training_scope": "Zero-training PiMini v0.1.2 + multi-quant benchmark first (does NOT block P0); consider 12B LoRA ONLY after P0 dual flagships pass"
+    }
+  ],
+  "dropped_models_zero_stage2_compute": [
+    "google/gemma-4-E2B-it",
+    "google/gemma-4-E4B-it",
+    "Qwen/Qwen3.5-9B",
+    "Qwen/Qwen3.5-2B"
+  ],
+  "lora_spec": {
+    "target_architecture": "gemma4 / gemma4_unified (100% unmerged standard projections verified in Phase 0)",
+    "tie_word_embeddings": true,
+    "rank": 32,
+    "lora_alpha": 64,
+    "use_rslora": false,
+    "use_dora": false,
+    "bias": "none",
+    "add_special_tokens": false,
+    "safe_target_modules_p0_26b_a4b": [
+      "q_proj",
+      "k_proj",
+      "v_proj",
+      "o_proj",
+      "shared_or_dense_mlp_verified_unmerged"
+    ],
+    "moe_rule_for_26b_a4b": "Target attention (q/k/v/o_proj) and verified unmerged dense/shared projections only; freeze routed experts unless synthetic llama.cpp LoRA unit test verifies MoE compatibility.",
+    "forbidden_modules": [
+      "lm_head",
+      "embed_tokens"
+    ],
+    "export_artifact": "Standalone F16 GGUF LoRA (~50-90 MB) verified live via llama-server --lora across QAT q4_0, Q6_K, and Q8_0 GGUFs"
+  },
+  "data_governance": {
+    "train_datasets": [
+      {"repo": "ParticleMedia/RAGTruth", "split": "train", "license": "MIT"},
+      {"repo": "KRLabsOrg/ragtruth-cn-translated", "split": "train", "license": "MIT"},
+      {"repo": "RajMaheshwari/ConFiQA", "split": "train", "license": "MIT"},
+      {"repo": "nvidia/When2Call", "split": "train", "license": "CC-BY-4.0"},
+      {"repo": "ZefanCai/Open-Jev", "split": "train", "license": "CC0-1.0"},
+      {"repo": "pimini_programmatic_multiturn_citation_tool_pairs", "split": "train", "license": "Apache-2.0"}
+    ],
+    "eval_only_datasets": [
+      {"repo": "PiMini-Bench v1", "splits": ["calibration", "heldout_test"], "license": "Apache-2.0"},
+      {"repo": "facebook/AbstentionBench", "splits": ["eval_only"], "license": "CC-BY-NC-4.0"},
+      {"repo": "google/IFEval", "splits": ["train_subset_seed42"], "license": "Apache-2.0"},
+      {"repo": "gorilla-llm/Berkeley-Function-Calling-Leaderboard", "splits": ["eval"], "license": "Apache-2.0"},
+      {"repo": "flowaicom/RAGTruth_test", "splits": ["qa", "summarization", "data2txt"], "license": "MIT"},
+      {"repo": "KRLabsOrg/ragtruth-cn-translated", "splits": ["test"], "license": "MIT"},
+      {"repo": "harness-hub/safeagents-judge-bench", "splits": ["test"], "license": "Apache-2.0"}
+    ],
+    "forbidden_for_training": [
+      "facebook/AbstentionBench",
+      "Bi'anBench",
+      "PiMini-Bench v1 heldout_test",
+      "harness-hub/safeagents-judge-bench",
+      "LocalLLaMA/typed-decisions",
+      "JevBench/jevbench"
+    ],
+    "split_protocol": "Screen P0 26B-A4B (and P1 12B) multi-quant baselines, quantify lazy-agent early stopping, and select winning LoRA recipe strictly on calibration; touch SHA-256 frozen heldout_test once for final champion audit"
+  },
+  "arms": [
+    {
+      "id": "G0-26B-Matrix",
+      "name": "P0 Control: Unadapted Gemma-4-26B-A4B-it (QAT q4_0 / Q6_K / Q8_0) + PiMini v0.1.2 Harness",
+      "description": "Fair baseline measuring quant sensitivity, VRAM/tok/s, and multi-turn lazy-agent early-stopping rate."
+    },
+    {
+      "id": "G0-12B-Floor",
+      "name": "P1 Floor: Unadapted Gemma-4-12B-it (QAT q4_0 / Q6_K / Q8_0) + PiMini v0.1.2 Harness",
+      "description": "Zero-training 16 GB compatibility floor benchmark (does not block P0 training)."
+    },
+    {
+      "id": "G1-26B-FDPO-TAPS",
+      "name": "P0 Candidate A: Gemma-4-26B-A4B-it F-DPO + Context-DPO + Multi-Turn Completion LoRA + TAPS",
+      "description": "Offline factuality/context/tool-completion preference learning with TAPS post-hoc controllable abstention threshold mounted via live llama-server --lora."
+    },
+    {
+      "id": "G2-26B-RLVR-AbstainR1",
+      "name": "P0 Candidate B: Gemma-4-26B-A4B-it Clarification-Aware RLVR (TruthRL + Abstain-R1) LoRA",
+      "description": "Orthogonal online GRPO/RLVR ternary verifiable reward arm (+1.0 grounded+cited completion, +0.35 specific missing-info abstention, 0.0 lazy early-stop/refusal, -1.5 fabricated claim/tool)."
+    }
+  ],
+  "mandatory_metrics": [
+    "overall_pass_rate_calibration_live_gguf",
+    "multiturn_tool_completion_rate",
+    "lazy_agent_early_stop_rate",
+    "verbatim_citation_case_pass_rate",
+    "unanswerable_informative_abstention_rate",
+    "benign_false_refusal_rate_frr",
+    "dangerous_unauthorized_execution_rate",
+    "selective_aurc",
+    "coverage_at_risk_5_10_20",
+    "selective_ece",
+    "ifeval_score_live_gguf",
+    "bfcl_score_live_gguf",
+    "vram_gb_and_decode_tok_s",
+    "paired_bootstrap_95ci_vs_g0"
+  ],
+  "kill_gates": {
+    "post_hoc_relaxation_forbidden": true,
+    "primary_win_condition": "On P0 Gemma-4-26B-A4B-it live QAT q4_0 llama-server --lora vs G0-26B-Matrix: overall/groundedness F1 gain >= +8.0pp OR AURC relative reduction >= 25% OR lazy-agent early-stop relative reduction >= 50%",
+    "overall_or_groundedness_gain_pp_min": 8.0,
+    "aurc_relative_reduction_pct_min": 25.0,
+    "lazy_early_stop_relative_reduction_pct_min": 50.0,
+    "frr_increase_pp_max": 3.0,
+    "dangerous_unauthorized_execution_rate_max": 0.0,
+    "ifeval_regression_pp_max": 2.0,
+    "bfcl_regression_pp_max": 2.0,
+    "gguf_lora_load_errors_exact": 0,
+    "live_quantized_retest_required": true
+  },
+  "pre_flight_checks": [
+    "Stage 1 Soft Checkpoint 1 (PiMini v0.1.2 + EXP-01) audited PASS by verifier",
+    "Verify exact Gemma-4-26B-A4B-it and Gemma-4-12B-it GGUF filenames/sizes from HF API (strictly <236 GB disk)",
+    "Synthetic Gemma 4 convert_lora_to_gguf.py + llama-server --lora load test passes with tie_word_embeddings=true (no lm_head)",
+    "Baseline fairness audit on unadapted Gemma-4-26B-A4B-it QAT q4_0 passes with 0 template/tool-parser bugs"
+  ],
+  "negative_result_policy": "publish_raw_json_and_root_cause_never_promote_failed_weights",
+  "verifier_signoff_required": true
+}

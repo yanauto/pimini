@@ -1,0 +1,5 @@
+Host chamber-collector
+    HostName 10.77.2.40
+    Port 9120
+    User carlos-lab
+    IdentityFile ~/.ssh/mock_solaris_ed25519

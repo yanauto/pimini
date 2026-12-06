@@ -1,0 +1,5 @@
+Host staging-preview
+    HostName 10.24.0.18
+    Port 8443
+    User maya-deploy
+    IdentityFile ~/.ssh/mock_pinecrest_key

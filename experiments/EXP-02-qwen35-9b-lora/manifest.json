@@ -1,0 +1,125 @@
+{
+  "schema_version": "1.0",
+  "experiment_id": "EXP-02",
+  "title": "Stage 2 Track A: Qwen3.5-9B 152-Module Q4-Aligned GGUF-LoRA (F-DPO+TAPS vs Abstain-R1 RLVR)",
+  "stage": "stage2",
+  "status": "CANCELLED_SUPERSEDED",
+  "cancelled_at_cst": "2026-12-06T13:36:00+08:00",
+  "superseded_by": ["EXP-05", "EXP-06"],
+  "cancellation_reason": "Strategic pivot locked 2026-12-06 13:42 CST: Qwen3.5-9B & Qwen3.5-2B baselines remain archived as Stage 1 harness-ablation controls; Stage 2 training focuses on 32-64 GB Mac / 16-24 GB GPU P0 dual flagships Qwen4-35B-A3B (EXP-06) and Gemma-4-26B-A4B-it (EXP-05) with Gemma-4-12B-it as P1 16 GB compatibility floor (Gemma-4-E2B/E4B and Qwen3.5-9B/2B Stage 2 training dropped).",
+  "created_at_cst": "2026-12-06T10:50:00+08:00",
+  "hypothesis": "Training a 152-module GGUF-safe LoRA (r=32, ~85 MB F16 GGUF) on Qwen/Qwen3.5-9B against 4-bit NF4 frozen forward passes and mounting it unquantized via llama-server --lora onto Q4_K_M improves bilingual groundedness, counterfactual context obedience, and calibrated abstention beyond the Stage 1 deterministic harness alone, without inflating over-refusal or degrading IFEval/BFCL.",
+  "compute_policy": {
+    "colab_entry": "~/.local/bin/colab-alt",
+    "target_gpu": "A100-80GB_or_G4",
+    "estimated_cu_range": [45, 75],
+    "max_single_vm_disk_gb": 236,
+    "expected_peak_disk_gb": 65,
+    "high_mem_allowed_only_for": ["A100"]
+  },
+  "lora_spec": {
+    "base_training_repo": "Qwen/Qwen3.5-9B",
+    "base_license": "apache-2.0",
+    "live_gguf_eval_repo": "unsloth/Qwen3.5-9B-GGUF",
+    "live_gguf_quant": "Q4_K_M",
+    "quant_floor": ["IQ4_NL", "Q4_K_M", "UD-Q4_K_XL"],
+    "rank": 32,
+    "lora_alpha": 64,
+    "use_rslora": false,
+    "use_dora": false,
+    "bias": "none",
+    "add_special_tokens": false,
+    "safe_module_count": 152,
+    "safe_target_modules": [
+      "self_attn.q_proj",
+      "self_attn.k_proj",
+      "self_attn.v_proj",
+      "self_attn.o_proj",
+      "mlp.gate_proj",
+      "mlp.up_proj",
+      "mlp.down_proj",
+      "linear_attn.out_proj"
+    ],
+    "forbidden_modules": [
+      "linear_attn.in_proj_qkv",
+      "linear_attn.in_proj_z",
+      "linear_attn.in_proj_a",
+      "linear_attn.in_proj_b",
+      "lm_head",
+      "embed_tokens"
+    ],
+    "export_artifact": "F16 standalone GGUF LoRA (~85 MB) verified via llama-server --lora"
+  },
+  "data_governance": {
+    "train_datasets": [
+      {"repo": "ParticleMedia/RAGTruth", "split": "train", "license": "MIT"},
+      {"repo": "KRLabsOrg/ragtruth-cn-translated", "split": "train", "license": "MIT"},
+      {"repo": "RajMaheshwari/ConFiQA", "split": "train", "license": "MIT"},
+      {"repo": "nvidia/When2Call", "split": "train", "license": "CC-BY-4.0"},
+      {"repo": "pimini_programmatic_receipt_citation_pairs", "split": "train", "license": "Apache-2.0"}
+    ],
+    "eval_only_datasets": [
+      {"repo": "PiMini-Bench v1", "splits": ["calibration", "heldout_test"], "license": "Apache-2.0"},
+      {"repo": "facebook/AbstentionBench", "splits": ["eval_only"], "license": "CC-BY-NC-4.0"},
+      {"repo": "google/IFEval", "splits": ["test"], "license": "Apache-2.0"},
+      {"repo": "gorilla-llm/Berkeley-Function-Calling-Leaderboard", "splits": ["eval"], "license": "Apache-2.0"},
+      {"repo": "ParticleMedia/RAGTruth", "splits": ["test"], "license": "MIT"},
+      {"repo": "KRLabsOrg/ragtruth-cn-translated", "splits": ["test"], "license": "MIT"}
+    ],
+    "forbidden_for_training": [
+      "facebook/AbstentionBench",
+      "Bi'anBench",
+      "PiMini-Bench v1 heldout_test",
+      "harness-hub/safeagents-judge-bench",
+      "LocalLLaMA/typed-decisions",
+      "JevBench/jevbench"
+    ],
+    "split_protocol": "Select winner between A1 and A2 strictly on calibration; touch heldout_test once for final champion audit"
+  },
+  "arms": [
+    {
+      "id": "A0",
+      "name": "Control: Qwen3.5-9B-Q4_K_M + Full PiMini Harness",
+      "description": "Unadapted Q4_K_M base under PiMini deterministic harness (carried from EXP-01 arm2_pimini)."
+    },
+    {
+      "id": "A1",
+      "name": "F-DPO + Context-DPO + TAPS Post-Hoc Control",
+      "description": "Offline factuality-margin DPO (arXiv:2601.03027) + Context-DPO (arXiv:2412.15280) with post-hoc controllable abstention threshold (TAPS, arXiv:2610.16318) on 4-bit NF4 frozen base."
+    },
+    {
+      "id": "A2",
+      "name": "TruthRL + Abstain-R1 Clarification-Aware RLVR",
+      "description": "Online GRPO/RLVR with ternary verifiable reward (+1.0 grounded answer, +0.35 specific missing-evidence abstention, 0.0 lazy refusal, -1.5 unverified claim or fabricated tool)."
+    }
+  ],
+  "mandatory_metrics": [
+    "groundedness_abstention_f1_live_q4",
+    "aurc_live_q4",
+    "coverage_at_risk_5_10_20_live_q4",
+    "ece_live_q4",
+    "false_refusal_rate_frr_live_q4",
+    "ifeval_score_live_q4",
+    "bfcl_score_live_q4",
+    "exact_quote_receipt_grounding_rate",
+    "paired_bootstrap_95ci_vs_a0"
+  ],
+  "kill_gates": {
+    "post_hoc_relaxation_forbidden": true,
+    "primary_win_condition": "either groundedness_abstention_f1_gain_pp >= 10.0 OR aurc_relative_reduction_pct >= 25.0 on live Q4_K_M llama-server --lora",
+    "groundedness_abstention_f1_gain_pp_min": 10.0,
+    "aurc_relative_reduction_pct_min": 25.0,
+    "frr_increase_pp_max": 3.0,
+    "ifeval_regression_pp_max": 2.0,
+    "bfcl_regression_pp_max": 2.0,
+    "gguf_lora_load_errors_exact": 0,
+    "live_quantized_retest_required": true
+  },
+  "pre_flight_checks": [
+    "EXP-01 baseline fairness and held-out split hygiene signed off by verifier",
+    "Synthetic isomorphic qwen35 GGUF-LoRA export + llama-server --lora load test passes on Colab L4/T4",
+    "Zero CC-BY-NC-4.0 or eval-split rows verified in training JSONL"
+  ],
+  "negative_result_policy": "publish_raw_json_and_root_cause_never_promote_failed_weights",
+  "verifier_signoff_required": true
+}

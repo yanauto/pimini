@@ -1,0 +1,13 @@
+MESQUITE POWER LLC — RESIDENTIAL UTILITY NOTICE
+Customer Name: Carlos Mendez
+Customer Code: MP-61904
+Smart Meter Serial: SM-5582
+Premises: 902 Barton Creek Blvd, Unit 11A, Austin, TX
+Cycle Dates: 2026-08-01 through 2026-08-31
+Measured Consumption: 638 kWh
+Generation Subtotal: $118.60
+Transmission Rider: $15.80
+Balance Payable: $134.40
+Settlement Deadline: 2026-09-18
+Delinquency Surcharge: $12.00
+Autopay Enrollment: Inactive

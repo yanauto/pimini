@@ -1,0 +1,10 @@
+From: hannah.brooks@solaris-acoustics.example
+To: carlos.mendez@solaris-acoustics.example
+Date: Fri, 18 Sep 2026 11:30:00 -0500
+Subject: Anechoic Chamber Slot & Telemetry Port
+
+Hi Carlos,
+Anechoic Chamber 2 is reserved for our sweep on 2026-10-15 starting at 13:00.
+Telemetry collector now listens on local port 9120.
+Cheers,
+Hannah

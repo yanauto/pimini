@@ -1,0 +1,7 @@
+{
+  "profile_label": "solaris_home_lab",
+  "snapshot_keep_days": 45,
+  "ui_palette": "gruvbox-dark",
+  "cloud_mirror": false,
+  "default_unit": "dBFS"
+}

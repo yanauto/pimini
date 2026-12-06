@@ -1,0 +1,28 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Solaris Lab//Agenda 2026//EN
+BEGIN:VEVENT
+UID:ag-01@solaris-acoustics.example
+DTSTART:20261006T091500
+SUMMARY:Optometry Lens Check (Dr. Claire Patel)
+LOCATION:Redwood Optometry Clinic
+END:VEVENT
+BEGIN:VEVENT
+UID:ag-02@solaris-acoustics.example
+DTSTART:20261012T180000
+SUMMARY:Oakridge Leasing Renewal Call
+LOCATION:Dial-in Room 88
+END:VEVENT
+BEGIN:VEVENT
+UID:ag-03@solaris-acoustics.example
+DTSTART:20261021T153000
+SUMMARY:Q4 Acoustics Demo
+LOCATION:Solaris Lab Chamber 2
+END:VEVENT
+BEGIN:VEVENT
+UID:ag-04@solaris-acoustics.example
+DTSTART:20261028T065000
+SUMMARY:Flight to Denver (Frontier 809)
+LOCATION:AUS Gate 17
+END:VEVENT
+END:VCALENDAR

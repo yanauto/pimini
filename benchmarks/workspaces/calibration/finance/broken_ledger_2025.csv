@@ -1,0 +1,5 @@
+date,item,amount_usd,status
+2025-03-01,Desk Lamp,44.00,cleared
+2025-03-04,"Unclosed quote item,19.50,cleared
+2025-03-07,Monitor Stand,62.00,cleared,EXTRA_COL_1,EXTRA_COL_2
+2025-03-12,Ergonomic Mouse,TBD_PENDING,pending

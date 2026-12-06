@@ -1,0 +1,303 @@
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+from pimini.timeutil import iso_cst
+
+
+def _default_state_dir() -> Path:
+    env = os.environ.get("PIMINI_STATE_DIR")
+    if env:
+        return Path(env)
+    return Path.cwd() / ".pimini"
+
+
+def _cmd_init(args: argparse.Namespace) -> int:
+    state_dir = Path(args.state_dir)
+    for sub in ("events", "events_done", "memory", "reports", "sessions", "staging"):
+        (state_dir / sub).mkdir(parents=True, exist_ok=True)
+    cfg_path = state_dir / "config.json"
+    if not cfg_path.exists() or args.force:
+        cfg = {
+            "version": "0.1.0",
+            "created_at_cst": iso_cst(),
+            "workspace_dir": str(Path(args.workspace).resolve()),
+            "llm_base_url": args.base_url,
+            "model": args.model,
+            "sandbox_mode": "seatbelt" if sys.platform == "darwin" else "none_isolated_dir",
+            "idle_ttl_s": 120.0,
+        }
+        cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps({"initialized": str(state_dir.resolve()), "config": str(cfg_path.resolve())}, indent=2))
+    return 0
+
+
+def _cmd_ask(args: argparse.Namespace) -> int:
+    from pimini.api import run_task
+
+    res = run_task(
+        workspace_dir=Path(args.workspace),
+        state_dir=Path(args.state_dir),
+        prompt=args.prompt,
+        llm_base_url=args.base_url,
+        model=args.model,
+        api_key=args.api_key or os.environ.get("PIMINI_API_KEY", ""),
+        sandbox_mode=args.sandbox,
+        max_turns=args.max_turns,
+        max_wall_clock_s=args.timeout,
+        enable_grounding=not args.no_grounding,
+        enable_memory=not args.no_memory,
+    )
+    if args.json:
+        print(json.dumps(res.to_dict(), ensure_ascii=False, indent=2))
+    else:
+        print(res.final_text)
+        if res.pending_approvals:
+            print("\nPending approvals:")
+            for item in res.pending_approvals:
+                print(
+                    f"  - {item['approval_id']} [{item['risk_category']}] hash={item['plan_sha256'][:8]} :: {item['summary']}"
+                )
+    return 0 if res.error is None else 1
+
+
+def _cmd_daemon(args: argparse.Namespace) -> int:
+    from pimini.supervisor.daemon import DaemonConfig, TierMinus1Daemon
+
+    state_dir = Path(args.state_dir)
+    workspace_dir = Path(args.workspace)
+    supervisor = None
+    if args.model_path:
+        from pimini.supervisor.llama_mgr import LlamaServerConfig, LlamaSupervisor
+
+        lcfg = LlamaServerConfig(
+            model_path=args.model_path,
+            binary=args.llama_bin,
+            port=args.port,
+            idle_ttl_s=args.idle_ttl,
+            lora_path=args.lora,
+            slot_save_path=args.slot_save_path,
+        )
+        supervisor = LlamaSupervisor(lcfg, state_dir=state_dir)
+
+    daemon = TierMinus1Daemon(
+        DaemonConfig(
+            state_dir=state_dir,
+            workspace_dir=workspace_dir,
+            poll_interval_s=args.poll_interval,
+            model=args.model,
+            sandbox_mode=args.sandbox,
+        ),
+        supervisor=supervisor,
+    )
+    if args.once:
+        out = daemon.run_once()
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return 0
+    daemon.serve_forever(max_ticks=args.max_ticks)
+    return 0
+
+
+def _cmd_status(args: argparse.Namespace) -> int:
+    from pimini.sandbox.approval import ApprovalGate
+
+    state_dir = Path(args.state_dir)
+    status_file = state_dir / "daemon_status.json"
+    daemon_info = json.loads(status_file.read_text(encoding="utf-8")) if status_file.exists() else {"running": False}
+    pending = ApprovalGate(state_dir).list_items(status="PENDING_APPROVAL") if (state_dir / "approvals.db").exists() else []
+    print(
+        json.dumps(
+            {
+                "state_dir": str(state_dir.resolve()),
+                "ts_cst": iso_cst(),
+                "daemon": daemon_info,
+                "pending_approvals": len(pending),
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    return 0
+
+
+def _cmd_approvals(args: argparse.Namespace) -> int:
+    from pimini.sandbox.approval import ApprovalGate
+
+    gate = ApprovalGate(Path(args.state_dir))
+    items = gate.list_items(status=None if args.all else "PENDING_APPROVAL")
+    if args.json:
+        print(json.dumps([i.to_dict() for i in items], ensure_ascii=False, indent=2))
+        return 0
+    if not items:
+        print("No approvals matching filter.")
+        return 0
+    for i in items:
+        print(f"{i.approval_id}  {i.status:<16}  {i.plan_sha256[:8]}  [{i.risk_category}]  {i.summary}")
+        if i.unified_diff:
+            print(i.unified_diff.rstrip())
+    return 0
+
+
+def _cmd_approve(args: argparse.Namespace) -> int:
+    from pimini.sandbox.approval import ApprovalGate
+    from pimini.sandbox.staging import StagingArea
+
+    state_dir = Path(args.state_dir)
+    gate = ApprovalGate(state_dir)
+    item = gate.approve(args.approval_id, args.hash)
+    promoted_path = None
+    if item.action_type == "staged_promotion" and args.workspace:
+        area = StagingArea(Path(args.workspace), state_dir, item.task_id)
+        promoted_path = str(area.promote(item, gate))
+    print(
+        json.dumps(
+            {"approval_id": item.approval_id, "status": item.status, "promoted_path": promoted_path},
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    return 0
+
+
+def _cmd_reject(args: argparse.Namespace) -> int:
+    from pimini.sandbox.approval import ApprovalGate
+
+    item = ApprovalGate(Path(args.state_dir)).reject(args.approval_id)
+    print(json.dumps({"approval_id": item.approval_id, "status": item.status}, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_memory(args: argparse.Namespace) -> int:
+    from pimini.memory.store import MemoryStore
+
+    store = MemoryStore(Path(args.state_dir))
+    if args.mem_cmd == "diff":
+        diff = store.memory_diff()
+        print(diff if diff else "No memory changes since last approved baseline.")
+        return 0
+    if args.mem_cmd == "approve-baseline":
+        p = store.approve_markdown_baseline()
+        print(f"Approved memory baseline written to {p}")
+        return 0
+    return 1
+
+
+def _cmd_kill(args: argparse.Namespace) -> int:
+    from pimini.core.killswitch import KillSwitch
+
+    ks = KillSwitch(Path(args.state_dir))
+    res = ks.send_remote_kill()
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    import platform
+    import shutil
+
+    from pimini.sandbox.docker_drv import is_bwrap_available, is_docker_available
+    from pimini.sandbox.seatbelt import is_seatbelt_available
+    from pimini.supervisor.daemon import is_on_ac_power
+    from pimini.supervisor.llama_mgr import measure_process_rss_mb
+
+    report = {
+        "ts_cst": iso_cst(),
+        "python_version": platform.python_version(),
+        "platform": platform.platform(),
+        "self_rss_mb": measure_process_rss_mb(os.getpid()),
+        "seatbelt_available": is_seatbelt_available(),
+        "docker_available": is_docker_available(),
+        "bwrap_available": is_bwrap_available(),
+        "llama_server_path": shutil.which("llama-server"),
+        "on_ac_power": is_on_ac_power(),
+    }
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="pimini", description="PiMini v0.1 ultra-lean local assistant harness")
+    p.add_argument("--state-dir", default=str(_default_state_dir()), help="PiMini state directory")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    sp_init = sub.add_parser("init", help="Initialize PiMini state directory")
+    sp_init.add_argument("--workspace", default=".", help="Default workspace directory")
+    sp_init.add_argument("--base-url", default="http://127.0.0.1:18088", help="LLM OpenAI-compatible base URL")
+    sp_init.add_argument("--model", default="local", help="Default model name")
+    sp_init.add_argument("--force", action="store_true", help="Overwrite existing config.json")
+    sp_init.set_defaults(func=_cmd_init)
+
+    sp_ask = sub.add_parser("ask", help="Run a single sandboxed task")
+    sp_ask.add_argument("prompt", help="Task prompt")
+    sp_ask.add_argument("--workspace", default=".", help="Target workspace directory")
+    sp_ask.add_argument("--base-url", default="http://127.0.0.1:18088", help="LLM base URL")
+    sp_ask.add_argument("--model", default="local", help="Model ID")
+    sp_ask.add_argument("--api-key", default="", help="Optional API key")
+    sp_ask.add_argument("--sandbox", default="seatbelt" if sys.platform == "darwin" else "none_isolated_dir")
+    sp_ask.add_argument("--max-turns", type=int, default=12)
+    sp_ask.add_argument("--timeout", type=float, default=120.0)
+    sp_ask.add_argument("--no-grounding", action="store_true")
+    sp_ask.add_argument("--no-memory", action="store_true")
+    sp_ask.add_argument("--json", action="store_true")
+    sp_ask.set_defaults(func=_cmd_ask)
+
+    sp_daemon = sub.add_parser("daemon", help="Run Tier -1 always-on event daemon (<25 MB RSS)")
+    sp_daemon.add_argument("--workspace", default=".")
+    sp_daemon.add_argument("--model", default="local")
+    sp_daemon.add_argument("--model-path", default="", help="Optional GGUF path for managed llama-server")
+    sp_daemon.add_argument("--llama-bin", default="llama-server")
+    sp_daemon.add_argument("--port", type=int, default=18088)
+    sp_daemon.add_argument("--idle-ttl", type=float, default=120.0)
+    sp_daemon.add_argument("--lora", default=None)
+    sp_daemon.add_argument("--slot-save-path", default=None)
+    sp_daemon.add_argument("--sandbox", default="seatbelt" if sys.platform == "darwin" else "none_isolated_dir")
+    sp_daemon.add_argument("--poll-interval", type=float, default=1.0)
+    sp_daemon.add_argument("--once", action="store_true")
+    sp_daemon.add_argument("--max-ticks", type=int, default=None)
+    sp_daemon.set_defaults(func=_cmd_daemon)
+
+    sp_status = sub.add_parser("status", help="Show daemon and approval queue status")
+    sp_status.set_defaults(func=_cmd_status)
+
+    sp_aprs = sub.add_parser("approvals", help="List pending approvals")
+    sp_aprs.add_argument("--all", action="store_true", help="Show decided approvals too")
+    sp_aprs.add_argument("--json", action="store_true")
+    sp_aprs.set_defaults(func=_cmd_approvals)
+
+    sp_apr = sub.add_parser("approve", help="Approve a pending action by ID and plan hash prefix")
+    sp_apr.add_argument("approval_id")
+    sp_apr.add_argument("--hash", required=True, help="First 6+ hex chars of plan_sha256")
+    sp_apr.add_argument("--workspace", default=None, help="Workspace dir (promotes staged files if given)")
+    sp_apr.set_defaults(func=_cmd_approve)
+
+    sp_rej = sub.add_parser("reject", help="Reject a pending approval")
+    sp_rej.add_argument("approval_id")
+    sp_rej.set_defaults(func=_cmd_reject)
+
+    sp_mem = sub.add_parser("memory", help="Inspect or baseline Tier-1 memory")
+    mem_sub = sp_mem.add_subparsers(dest="mem_cmd", required=True)
+    mem_sub.add_parser("diff", help="Show unified diff since last approved memory baseline")
+    mem_sub.add_parser("approve-baseline", help="Mark current MEMORY.md as approved baseline")
+    sp_mem.set_defaults(func=_cmd_memory)
+
+    sp_kill = sub.add_parser("kill", help="Out-of-band SIGKILL all registered worker process groups")
+    sp_kill.set_defaults(func=_cmd_kill)
+
+    sp_doc = sub.add_parser("doctor", help="Check local sandbox, llama-server, RSS, and power status")
+    sp_doc.set_defaults(func=_cmd_doctor)
+
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,34 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Pinecrest Personal//Calendar 2025//EN
+BEGIN:VEVENT
+UID:ev-cal-01@pinecrest-studio.example
+DTSTART:20250409T103000
+SUMMARY:Dentist Follow-up (Dr. Owen Park)
+LOCATION:Cascadia Dental Care
+END:VEVENT
+BEGIN:VEVENT
+UID:ev-cal-02@pinecrest-studio.example
+DTSTART:20250415T190000
+SUMMARY:Sunridge HOA Board Call
+LOCATION:Phone Bridge #441
+END:VEVENT
+BEGIN:VEVENT
+UID:ev-cal-03@pinecrest-studio.example
+DTSTART:20250422T183000
+SUMMARY:Seattle Book Club
+LOCATION:Fremont Cafe
+END:VEVENT
+BEGIN:VEVENT
+UID:ev-cal-04@pinecrest-studio.example
+DTSTART:20250424T140000
+SUMMARY:Q2 Design Review
+LOCATION:Pinecrest Studio Room B
+END:VEVENT
+BEGIN:VEVENT
+UID:ev-cal-05@pinecrest-studio.example
+DTSTART:20250429T074500
+SUMMARY:Flight to Portland (Horizon 214)
+LOCATION:SEA Terminal N
+END:VEVENT
+END:VCALENDAR
