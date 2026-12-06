@@ -5,6 +5,7 @@ import secrets
 import shutil
 import signal
 import subprocess
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -107,6 +108,8 @@ class LlamaSupervisor:
         self._last_used: float = 0.0
         self._started_at_cst: str | None = None
         self._slot_file: str = "pimini_slot0.bin"
+        self._lifeline_w: int | None = None
+        self._lifeline_proc: subprocess.Popen[bytes] | None = None
 
     @property
     def base_url(self) -> str:
@@ -200,6 +203,7 @@ class LlamaSupervisor:
         self._proc = proc
         self._started_at_cst = iso_cst()
         self.killswitch.register_process(proc.pid, pgid=proc.pid, label="llama-server")
+        self._start_parent_lifeline(proc.pid)
 
         # Lazy import keeps urllib/ssl (~8 MB RSS) out of idle Tier -1 daemon memory.
         from pimini.core.protocol import LlamaClient
@@ -300,9 +304,98 @@ class LlamaSupervisor:
                 self._api_key_file.unlink()
             except OSError:
                 pass
+        self._close_parent_lifeline()
         self._proc = None
         self._api_key = ""
         self._last_used = 0.0
+
+    def _start_parent_lifeline(self, target_pid: int) -> None:
+        # start_new_session isolates llama-server from terminal SIGHUP; an anonymous pipe EOF guarantees
+        # immediate reap even when the parent supervisor dies via SIGHUP (closing terminal tab) or SIGKILL.
+        self._close_parent_lifeline()
+        r_fd, w_fd = os.pipe()
+        watcher_code = (
+            "import os, signal, sys, time\n"
+            "r_fd, pid, grace, key_p = int(sys.argv[1]), int(sys.argv[2]), float(sys.argv[3]), sys.argv[4]\n"
+            "try:\n"
+            "    while os.read(r_fd, 64):\n"
+            "        pass\n"
+            "except OSError:\n"
+            "    pass\n"
+            "try:\n"
+            "    os.killpg(pid, signal.SIGTERM)\n"
+            "except ProcessLookupError:\n"
+            "    sys.exit(0)\n"
+            "except PermissionError:\n"
+            "    try:\n"
+            "        os.kill(pid, signal.SIGTERM)\n"
+            "    except ProcessLookupError:\n"
+            "        sys.exit(0)\n"
+            "dl = time.monotonic() + max(0.2, grace)\n"
+            "while time.monotonic() < dl:\n"
+            "    try:\n"
+            "        os.kill(pid, 0)\n"
+            "    except ProcessLookupError:\n"
+            "        break\n"
+            "    time.sleep(0.05)\n"
+            "else:\n"
+            "    for fn in (lambda: os.killpg(pid, signal.SIGKILL), lambda: os.kill(pid, signal.SIGKILL)):\n"
+            "        try:\n"
+            "            fn()\n"
+            "            break\n"
+            "        except (ProcessLookupError, PermissionError):\n"
+            "            pass\n"
+            "if key_p and os.path.exists(key_p):\n"
+            "    try:\n"
+            "        os.unlink(key_p)\n"
+            "    except OSError:\n"
+            "        pass\n"
+        )
+        try:
+            self._lifeline_proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    watcher_code,
+                    str(r_fd),
+                    str(int(target_pid)),
+                    str(float(self.config.term_grace_s)),
+                    str(self._api_key_file),
+                ],
+                pass_fds=(r_fd,),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            self._lifeline_w = w_fd
+        except Exception:
+            try:
+                os.close(w_fd)
+            except OSError:
+                pass
+        finally:
+            try:
+                os.close(r_fd)
+            except OSError:
+                pass
+
+    def _close_parent_lifeline(self) -> None:
+        if self._lifeline_w is not None:
+            try:
+                os.close(self._lifeline_w)
+            except OSError:
+                pass
+            self._lifeline_w = None
+        if self._lifeline_proc is not None:
+            try:
+                self._lifeline_proc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                try:
+                    self._lifeline_proc.kill()
+                except OSError:
+                    pass
+            self._lifeline_proc = None
 
     def status(self) -> dict[str, Any]:
         running = self.is_running()

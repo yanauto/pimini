@@ -353,12 +353,33 @@ class PiSessionSupervisor:
         )
         self._active_pi_proc = proc
         self.killswitch.register_process(proc.pid, pgid=os.getpgid(proc.pid), label="isolated-pi-tui")
+        prev_handlers: dict[int, Any] = {}
+
+        def _on_term_or_hup(signum: int, _frame: Any) -> None:
+            raise SystemExit(128 + signum)
+
+        for sig_name in ("SIGHUP", "SIGTERM"):
+            sig = getattr(signal, sig_name, None)
+            if sig is not None:
+                try:
+                    prev_handlers[sig] = signal.signal(sig, _on_term_or_hup)
+                except (OSError, ValueError):
+                    pass
+
         try:
             return int(proc.wait())
         except KeyboardInterrupt:
             proc.send_signal(signal.SIGINT)
             return int(proc.wait())
+        except SystemExit:
+            _reap_process_group(proc.pid, term_grace_s=min(2.0, self.config.term_grace_s))
+            raise
         finally:
+            for sig, prev in prev_handlers.items():
+                try:
+                    signal.signal(sig, prev)
+                except (OSError, ValueError):
+                    pass
             self.killswitch.unregister_process(proc.pid)
             self._active_pi_proc = None
             if self._owns_llama:

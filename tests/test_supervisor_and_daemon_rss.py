@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -168,3 +169,70 @@ def test_daemon_zero_llm_prefilter_battery_guard_and_live_rss_under_25mb(work_ro
             proc.wait(timeout=3.0)
         except subprocess.TimeoutExpired:
             proc.kill()
+
+
+@pytest.mark.parametrize("kill_sig", [signal.SIGHUP, signal.SIGKILL])
+def test_llama_supervisor_reaps_backend_on_terminal_close_sighup_and_sigkill(
+    work_root: Path, kill_sig: signal.Signals
+) -> None:
+    fake_bin = work_root / "fake-llama-lifeline.py"
+    fake_bin.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
+        "port = int(sys.argv[sys.argv.index('--port') + 1])\n"
+        "class H(BaseHTTPRequestHandler):\n"
+        "    def log_message(self, *a): pass\n"
+        "    def do_GET(self):\n"
+        "        body = json.dumps({'status': 'ok'}).encode()\n"
+        "        self.send_response(200)\n"
+        "        self.send_header('Content-Type', 'application/json')\n"
+        "        self.send_header('Content-Length', str(len(body)))\n"
+        "        self.end_headers()\n"
+        "        self.wfile.write(body)\n"
+        "HTTPServer(('127.0.0.1', port), H).serve_forever()\n",
+        encoding="utf-8",
+    )
+    os.chmod(fake_bin, 0o755)
+    dummy_model = work_root / "dummy.gguf"
+    dummy_model.write_bytes(b"GGUF")
+    port = _free_port()
+    pid_file = work_root / f"llama_pid_{int(kill_sig)}.txt"
+    state_dir = work_root / f"state_{int(kill_sig)}"
+
+    repo_root = Path(__file__).resolve().parent.parent
+    env = dict(os.environ, PYTHONPATH=str(repo_root))
+    parent_code = (
+        "import pathlib, time\n"
+        "from pimini.supervisor.llama_mgr import LlamaServerConfig, LlamaSupervisor\n"
+        f"sup = LlamaSupervisor(LlamaServerConfig(model_path={str(dummy_model)!r}, binary={str(fake_bin)!r}, port={port}, term_grace_s=1.0), state_dir={str(state_dir)!r})\n"
+        "sup.ensure_running()\n"
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(sup.status()['pid']))\n"
+        "time.sleep(60)\n"
+    )
+    parent = subprocess.Popen(
+        [sys.executable, "-c", parent_code],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    try:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not pid_file.exists():
+            time.sleep(0.05)
+        assert pid_file.exists(), "parent supervisor failed to start fake llama-server"
+        llama_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        assert _pid_alive(llama_pid)
+
+        os.kill(parent.pid, kill_sig)
+        parent.wait(timeout=3.0)
+
+        reap_deadline = time.monotonic() + 3.0
+        while time.monotonic() < reap_deadline and _pid_alive(llama_pid):
+            time.sleep(0.05)
+        assert not _pid_alive(llama_pid), f"llama_pid {llama_pid} leaked after {kill_sig!r}"
+        assert not (state_dir / ".llama_api_key").exists()
+    finally:
+        if parent.poll() is None:
+            parent.kill()
