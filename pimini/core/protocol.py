@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -10,6 +11,22 @@ from pathlib import Path
 from typing import Any
 
 from pimini.timeutil import iso_cst, ts_ms
+
+_INLINE_THINK_RE = re.compile(r"^\s*<think>([\s\S]*?)</think>\s*", re.DOTALL)
+_INLINE_GEMMA_THOUGHT_RE = re.compile(r"^\s*<\|channel>thought\n([\s\S]*?)<channel\|>\s*", re.DOTALL)
+
+
+def _split_inline_reasoning(content: str, existing_reasoning: str) -> tuple[str, str]:
+    """Preserve explicit reasoning_content or split inline <think>/<|channel>thought blocks cleanly."""
+    if existing_reasoning:
+        return content, existing_reasoning
+    if not content:
+        return "", ""
+    for rx in (_INLINE_THINK_RE, _INLINE_GEMMA_THOUGHT_RE):
+        m = rx.match(content)
+        if m:
+            return content[m.end() :], m.group(1)
+    return content, ""
 
 
 @dataclass
@@ -35,6 +52,7 @@ class CompletionResponse:
     content: str
     tool_calls: list[ToolCall] = field(default_factory=list)
     finish_reason: str = "stop"
+    reasoning_content: str = ""
     prompt_tokens: int = 0
     completion_tokens: int = 0
     cache_read_tokens: int = 0
@@ -210,7 +228,9 @@ class LlamaClient:
         choices = raw.get("choices") or []
         choice = choices[0] if choices else {}
         msg = choice.get("message") or {}
-        content = msg.get("content") or ""
+        raw_content = msg.get("content") or ""
+        raw_reasoning = str(msg.get("reasoning_content") or msg.get("reasoning") or "")
+        content, reasoning_content = _split_inline_reasoning(raw_content, raw_reasoning)
         finish_reason = choice.get("finish_reason") or "stop"
 
         calls: list[ToolCall] = []
@@ -248,6 +268,7 @@ class LlamaClient:
             content=content,
             tool_calls=calls,
             finish_reason=finish_reason,
+            reasoning_content=reasoning_content,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             cache_read_tokens=cache_read,
@@ -265,6 +286,7 @@ class LlamaClient:
         req = urllib.request.Request(url, data=data, headers=headers, method="POST")
 
         content_parts: list[str] = []
+        reasoning_parts: list[str] = []
         tc_acc: dict[int, dict[str, str]] = {}
         finish_reason = "stop"
         usage: dict[str, Any] = {}
@@ -294,6 +316,10 @@ class LlamaClient:
                 if c0.get("finish_reason"):
                     finish_reason = str(c0["finish_reason"])
                 delta = c0.get("delta") or {}
+                if delta.get("reasoning_content") or delta.get("reasoning"):
+                    if ttft_s is None:
+                        ttft_s = time.monotonic() - t0
+                    reasoning_parts.append(str(delta.get("reasoning_content") or delta.get("reasoning")))
                 if delta.get("content"):
                     if ttft_s is None:
                         ttft_s = time.monotonic() - t0
@@ -331,10 +357,12 @@ class LlamaClient:
         prompt_tokens = int(usage.get("prompt_tokens") or timings.get("prompt_n") or 0)
         completion_tokens = int(usage.get("completion_tokens") or timings.get("predicted_n") or 0)
 
+        content, reasoning_content = _split_inline_reasoning("".join(content_parts), "".join(reasoning_parts))
         return CompletionResponse(
-            content="".join(content_parts),
+            content=content,
             tool_calls=calls,
             finish_reason=finish_reason,
+            reasoning_content=reasoning_content,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             cache_read_tokens=cache_read,

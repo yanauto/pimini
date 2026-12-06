@@ -1,0 +1,8 @@
+date,category,merchant,amount_usd,method,memo
+2025-01-09,supplies,Copley Stationery,64.5,card,sketch pads
+2025-01-21,software,CADForge Studio,49.0,card,monthly license
+2025-02-04,travel,Metro Rail Pass,88.0,debit,commuter pass
+2025-02-18,supplies,Fenway Hardware,112.4,card,prototype bolts
+2025-03-07,software,CADForge Studio,49.0,card,monthly license
+2025-03-22,dining,Charles Roastery,31.6,card,client coffee
+2025-03-29,supplies,BackBay Prints,76.5,card,poster proofs

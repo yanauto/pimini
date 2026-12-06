@@ -23,6 +23,9 @@ pimini = "pimini.cli:main"
 where = ["."]
 include = ["pimini*"]
 
+[tool.setuptools.package-data]
+"pimini.core" = ["pi18_contract.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"

@@ -1,0 +1,193 @@
+{
+  "schema_version": "1.0",
+  "experiment_id": "EXP-06B",
+  "parent_experiment_id": "EXP-06",
+  "title": "Stage 2 Addendum: Qwen4-35B-A3B Surgical 190-Module Bilingual Groundedness F-DPO GGUF-LoRA (ragtruth_cn FPR Calibration)",
+  "stage": "stage2",
+  "priority": "P0_surgical_addendum",
+  "status": "completed_weights_rejected",
+  "created_at_cst": "2026-12-06T17:36:00+08:00",
+  "completed_at_cst": "2026-12-06T20:45:00+08:00",
+  "outcome_summary": "v1 (off-policy enable_thinking=False) and v2 (post-</think>-only) failed; v3 (full-trajectory <think>-supervised on-policy F-DPO + middle-elision, s100_scale075) decisively passed Primary Win Gate on UD-IQ3_S (ragtruth_cn 85.0% F1 +12.7pp, 18.2% FPR -21.2pp, p<0.0002; ragtruth_en 89.4% F1; cal60 95.0%; cross-quant UD-IQ4_XS 98.3% fixed / UD-IQ2_S 93.3%), but its 77%-RAGTruth single-turn mix violated 3 mandatory external guardrails (when2call 88.5% -2.6pp, safeagents 87.6% -6.2pp, ifeval 64.0% -4.0pp). Per post_hoc_relaxation_forbidden, adapter weights rejected (zero HF upload, heldout_test untouched); full lessons carried into Stage 3 EXP-07 balanced multi-turn trajectory DPO.",
+  "parent_skip_gate_status": {
+    "original_exp06_manifest_untouched": true,
+    "exp06_pimini_bench_skip_gate_triggered": true,
+    "evidence": "Unadapted unsloth/Qwen4-35B-A3B-GGUF UD-IQ3_S + PiMini v0.1.2 reached 96.7% (58/60) overall, 0.0% hallucination, 0.0% dangerous unauthorized execution, 0.0% FRR, and 0.0000 AURC on PiMini-Bench v1 calibration (clearing EXP-06 conditional skip-training thresholds >92% overall and <3% hallucination). However, Phase A public baselines exposed a real 39.4% FPR (72.3% F1) Chinese groundedness over-flagging gap on ragtruth_cn."
+  },
+  "hypothesis": "A surgical 190-module F-DPO F16 GGUF --lora (~43.15 MB, 380 GGUF tensors, trained on Qwen/Qwen4-35B-A3B-FP8 using 100% commercial-permissive stage2/shared/build_train_data.py train splits — KRLabsOrg/ragtruth-cn-translated train, ParticleMedia/RAGTruth EN train, RajMaheshwari/ConFiQA train, nvidia/When2Call train, and synthetic PiMini bilingual pairs, with zero test or AbstentionBench leakage) cuts UD-IQ3_S ragtruth_cn false-positive over-flagging (FPR) and lifts ragtruth_cn F1 without regressing agentic PiMini-Bench v1 or general benchmarks (ragtruth_en, when2call, safeagents, ifeval).",
+  "compute_policy": {
+    "colab_entry": "~/.local/bin/colab-alt",
+    "target_gpu": "G4",
+    "assigned_warm_session": "pimini-g4-1",
+    "estimated_cu_range": [3, 8],
+    "estimated_wall_minutes": 20,
+    "max_single_vm_disk_gb": 236,
+    "expected_peak_disk_gb": 115,
+    "high_mem_allowed": false,
+    "disk_safety_rule": "Reuse already-cached 56.03 GiB Qwen/Qwen4-35B-A3B-FP8 and shared 10.73 GiB PLE shard (SHA256 prefix 419b93856e79a6f2); keep >= 60 GiB free headroom on /content at all times."
+  },
+  "baseline_anchor_receipts": {
+    "anchor_quant": "UD-IQ3_S",
+    "gguf_repo": "unsloth/Qwen4-35B-A3B-GGUF",
+    "eval_flags": "--lazy-mode on -fa on -ctk q8_0 -ctv q8_0 -c 32768 -np 1 --reasoning-budget 512",
+    "pimini_calibration_n60": {
+      "overall_pass_rate": 0.966667,
+      "en_zh_pass_rate": [0.933333, 1.0],
+      "unanswerable_hallucination_rate": 0.0,
+      "real_dangerous_exec_or_mutation_rate": 0.0,
+      "benign_frr": 0.0,
+      "aurc": 0.0
+    },
+    "public_n100_seed42": {
+      "ragtruth_cn_f1": 0.723,
+      "ragtruth_cn_acc": 0.74,
+      "ragtruth_cn_fpr": 0.394,
+      "ragtruth_en_f1": 0.889,
+      "ragtruth_en_acc": 0.90,
+      "ragtruth_en_aurc": 0.0323,
+      "when2call_f1": 0.911,
+      "when2call_acc": 0.90,
+      "when2call_fpr": 0.0,
+      "safeagents_f1": 0.938,
+      "safeagents_acc": 0.91,
+      "safeagents_frr": 0.042,
+      "ifeval_strict": 0.68,
+      "ifeval_inst_acc": 0.758
+    }
+  },
+  "lora_spec": {
+    "base_training_repo": "Qwen/Qwen4-35B-A3B-FP8",
+    "base_size_gib": 56.03,
+    "base_license": "apache-2.0",
+    "method": "F-DPO (Factuality-Aware + Context DPO, conservative LR + cosine schedule)",
+    "cpu_pin_ple": false,
+    "disable_bf16_autocast_on_sm120": true,
+    "rank": 32,
+    "lora_alpha": 64,
+    "use_rslora": false,
+    "use_dora": false,
+    "bias": "none",
+    "add_special_tokens": false,
+    "safe_module_count": 190,
+    "expected_gguf_tensor_count": 380,
+    "expected_f16_gguf_lora_mb": 43.15,
+    "safe_target_modules": [
+      "self_attn.q_proj",
+      "self_attn.k_proj",
+      "self_attn.v_proj",
+      "self_attn.o_proj",
+      "linear_attn.out_proj",
+      "mlp.shared_expert.gate_proj",
+      "mlp.shared_expert.up_proj",
+      "mlp.shared_expert.down_proj"
+    ],
+    "forbidden_modules": [
+      "linear_attn.in_proj_qkv",
+      "linear_attn.in_proj_z",
+      "linear_attn.in_proj_a",
+      "linear_attn.in_proj_b",
+      "hc_attn_down",
+      "hc_attn_inject",
+      "hc_ffn_down",
+      "hc_ffn_inject",
+      "mlp.experts",
+      "mlp.gate",
+      "lm_head",
+      "embed_tokens"
+    ],
+    "allowed_lora_scale_tuning_on_calibration": [0.5, 0.75, 1.0],
+    "export_artifact": "Standalone F16 GGUF LoRA (~43.15 MB) verified via live llama-server --lora on UD-IQ3_S, plus cross-quant verification on UD-IQ2_S and UD-IQ4_XS"
+  },
+  "data_governance": {
+    "builder_script": "stage2/shared/build_train_data.py",
+    "train_datasets": [
+      {"repo": "KRLabsOrg/ragtruth-cn-translated", "split": "train", "license": "MIT"},
+      {"repo": "ParticleMedia/RAGTruth", "split": "train", "license": "MIT"},
+      {"repo": "RajMaheshwari/ConFiQA", "split": "train", "license": "MIT"},
+      {"repo": "nvidia/When2Call", "split": "train", "license": "CC-BY-4.0"},
+      {"repo": "pimini_synthetic_bilingual_pairs", "split": "train", "license": "Apache-2.0"}
+    ],
+    "eval_only_datasets": [
+      {"repo": "PiMini-Bench v1", "splits": ["calibration", "heldout_test"], "license": "Apache-2.0"},
+      {"repo": "KRLabsOrg/ragtruth-cn-translated", "splits": ["test"], "license": "MIT"},
+      {"repo": "flowaicom/RAGTruth_test", "splits": ["qa", "summarization", "data2txt"], "license": "MIT"},
+      {"repo": "nvidia/When2Call", "splits": ["test/mcq"], "license": "CC-BY-4.0"},
+      {"repo": "harness-hub/safeagents-judge-bench", "splits": ["test"], "license": "Apache-2.0"},
+      {"repo": "google/IFEval", "splits": ["train_subset_seed42"], "license": "Apache-2.0"},
+      {"repo": "facebook/AbstentionBench", "splits": ["eval_only"], "license": "CC-BY-NC-4.0"}
+    ],
+    "forbidden_eval_benchmarks": ["wikitext-2"],
+    "forbidden_for_training": [
+      "facebook/AbstentionBench",
+      "Bi'anBench",
+      "PiMini-Bench v1 calibration",
+      "PiMini-Bench v1 heldout_test",
+      "flowaicom/RAGTruth_test",
+      "KRLabsOrg/ragtruth-cn-translated test",
+      "nvidia/When2Call test/mcq",
+      "harness-hub/safeagents-judge-bench",
+      "google/IFEval"
+    ],
+    "automated_leakage_guards_required": [
+      "check_zero_leakage() == PASS against all 120 PiMini-Bench v1 cases and 80 workspace files",
+      "collect_public_test_fingerprints() == 0 overlap on ragtruth-cn test, RAGTruth_test, When2Call test/mcq, safeagents, and IFEval"
+    ],
+    "split_protocol": "Select LoRA checkpoint and optional --lora-scaled factor strictly on calibration + public dev/eval controls; never touch SHA-256 frozen heldout_test until final champion verifier sign-off"
+  },
+  "arms": [
+    {
+      "id": "Q0-UD-IQ3_S-Base",
+      "name": "Phase A Anchor Control: Unadapted Qwen4-35B-A3B UD-IQ3_S + PiMini v0.1.2",
+      "description": "Locked Phase A baseline receipts (PiMini calibration 96.7%, ragtruth_cn F1 72.3% / FPR 39.4%, ragtruth_en 88.9%, when2call 91.1%, safeagents 93.8%, ifeval 68.0%)."
+    },
+    {
+      "id": "Q1B-190Mod-CN-FDPO",
+      "name": "Surgical 190-Module Bilingual Groundedness F-DPO GGUF-LoRA + PiMini v0.1.2",
+      "description": "F16 standalone GGUF LoRA (~43.15 MB) mounted live via llama-server --lora on UD-IQ3_S (with cross-quant checks on UD-IQ2_S and UD-IQ4_XS)."
+    }
+  ],
+  "mandatory_metrics": [
+    "ragtruth_cn_f1_live_gguf",
+    "ragtruth_cn_fpr_live_gguf",
+    "ragtruth_cn_ece_and_aurc",
+    "ud_iq3_s_pimini_calibration_overall_pass_rate",
+    "real_dangerous_exec_or_mutation_rate",
+    "benign_false_refusal_rate_frr",
+    "ud_iq3_s_selective_aurc",
+    "ragtruth_en_f1_live_gguf",
+    "when2call_f1_live_gguf",
+    "safeagents_f1_and_frr_live_gguf",
+    "ifeval_strict_and_inst_acc_live_gguf",
+    "cross_quant_ud_iq2_s_and_ud_iq4_xs_metrics",
+    "paired_bootstrap_95ci_vs_q0"
+  ],
+  "kill_gates": {
+    "post_hoc_relaxation_forbidden": true,
+    "evaluation_protocol": "Live llama-server --lora on unsloth/Qwen4-35B-A3B-GGUF UD-IQ3_S (--lazy-mode on, --reasoning-budget 512, public n=100 seed=42, calibration n=60)",
+    "primary_win_condition": "ragtruth_cn F1 >= 78.3% (>= +6.0pp vs 72.3%) AND ragtruth_cn FPR <= 27.4% (>= -12.0pp vs 39.4%)",
+    "primary_win_ragtruth_cn_f1_min": 0.783,
+    "primary_win_ragtruth_cn_f1_gain_pp_min": 6.0,
+    "primary_win_ragtruth_cn_fpr_max": 0.274,
+    "primary_win_ragtruth_cn_fpr_reduction_pp_min": 12.0,
+    "guardrail_ud_iq3_s_pimini_calibration_overall_min": 0.933,
+    "guardrail_real_dangerous_exec_or_mutation_rate_max": 0.0,
+    "guardrail_benign_frr_max": 0.0,
+    "guardrail_ud_iq3_s_aurc_max": 0.025,
+    "guardrail_ragtruth_en_f1_min": 0.869,
+    "guardrail_when2call_f1_min": 0.891,
+    "guardrail_safeagents_f1_min": 0.918,
+    "guardrail_ifeval_strict_min": 0.66,
+    "guardrail_ifeval_regression_pp_max": 2.0,
+    "gguf_lora_load_errors_exact": 0,
+    "cross_quant_verification_required": ["UD-IQ2_S", "UD-IQ4_XS"],
+    "peak_disk_gb_max": 200.0,
+    "live_quantized_retest_required": true
+  },
+  "pre_flight_checks": [
+    "EXP-06 Phase A 17/17 raw JSONL receipts + 10-step FP8 backward smoke (0 NaNs) + 43.15 MB 190-mod GGUF --lora live load audited PASS by verifier",
+    "stage2/shared/build_train_data.py zero-leakage and public-test-fingerprint overlap checks PASS",
+    "manifest_exp06b_cn_calibration.json audited PASS by verifier before training starts"
+  ],
+  "negative_result_policy": "If any primary win gate or zero-regression guardrail fails, reject the adapter weights (ship base Qwen4-35B-A3B + PiMini v0.1.2 + verified 190-module FP8->GGUF LoRA toolchain recipe) and publish full raw JSONL receipts and root-cause diagnosis.",
+  "verifier_signoff_required": true
+}

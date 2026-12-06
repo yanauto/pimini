@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+PI_CLI="${PIMINI_PI_CLI:-${REPO_ROOT}/runs/pi-upstream/packages/coding-agent/dist/cli.js}"
+
+if [[ ! -f "$PI_CLI" ]]; then
+  echo "[pimini-pi] Isolated pi 1.8.0 build not found at ${PI_CLI}." >&2
+  echo "[pimini-pi] Building isolated MIT fork via pi-fork/build.sh..." >&2
+  bash "${REPO_ROOT}/pi-fork/build.sh"
+fi
+
+export PYTHONPATH="${REPO_ROOT}${PYTHONPATH:+:${PYTHONPATH}}"
+exec python3 -m pimini.cli pi "$@"

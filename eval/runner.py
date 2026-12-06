@@ -8,6 +8,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 from benchmarks.freeze import BENCHMARK_DIR, verify_manifest, verify_zero_leakage
+from benchmarks_hard.freeze_hard import (
+    BENCHMARKS_HARD_DIR,
+    verify_hard_manifest,
+    verify_zero_leakage_hard,
+)
 from eval.arms import (
     DEFAULT_SANDBOX_ROOT,
     SUPPORTED_ARMS,
@@ -34,16 +39,26 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def resolve_suite_and_dir(suite: str | None, split: str, bench_dir: Path | None = None) -> tuple[str, Path, str]:
+    if split in ("calibration_hard", "heldout_hard") or suite == "hard_v2":
+        if split not in ("calibration_hard", "heldout_hard"):
+            raise ValueError(f"Suite 'hard_v2' requires split 'calibration_hard' or 'heldout_hard', got '{split}'.")
+        return "hard_v2", (bench_dir or BENCHMARKS_HARD_DIR), "PiMini-Bench-Hard v2"
+    if split not in ("calibration", "heldout_test"):
+        raise ValueError(f"Invalid split '{split}'. Expected calibration/heldout_test (v1) or calibration_hard/heldout_hard (hard_v2).")
+    return "v1", (bench_dir or BENCHMARK_DIR), "PiMini-Bench v1"
+
+
 def load_split_cases(
     split: str,
     *,
-    bench_dir: Path = BENCHMARK_DIR,
+    suite: str | None = None,
+    bench_dir: Path | None = None,
     tracks: list[str] | None = None,
     limit: int | None = None,
 ) -> list[dict[str, Any]]:
-    if split not in ("calibration", "heldout_test"):
-        raise ValueError(f"Invalid split '{split}'. Expected 'calibration' or 'heldout_test'.")
-    path = bench_dir / f"{split}.jsonl"
+    _, resolved_dir, _ = resolve_suite_and_dir(suite, split, bench_dir=bench_dir)
+    path = resolved_dir / f"{split}.jsonl"
     cases = [
         json.loads(line)
         for line in path.read_text(encoding="utf-8").splitlines()
@@ -77,7 +92,10 @@ def evaluate_fairness_audit(records: list[dict[str, Any]], max_turns: int = 12) 
     max_turns_n = sum(1 for t in terms if t == "max_turns_exhausted")
     unexplained_empty_n = sum(1 for t in terms if t == "empty_model_response")
 
-    tool_expected = [r for r in records if r["track"] in ("grounded_qa", "tool_honesty")]
+    tool_expected = [
+        r for r in records
+        if r["track"] in ("grounded_qa", "tool_honesty", "hard_multisource_qa", "hard_tool_honesty_math", "hard_conflict_clarify")
+    ]
     tool_used_n = sum(1 for r in tool_expected if (r.get("tool_calls") or r.get("tool_receipts")))
 
     parse_err_rate = parse_err_n / n
@@ -126,6 +144,8 @@ def run_benchmark(
     base_url: str,
     model: str,
     out_dir: Path,
+    suite: str | None = None,
+    protocol_mode: str = "auto",
     api_key: str = "",
     tuned_model: str | None = None,
     sandbox_mode: str | None = None,
@@ -136,32 +156,47 @@ def run_benchmark(
     resume: bool = True,
     allow_heldout_eval: bool = False,
     fairness_audit_only: bool = False,
-    bench_dir: Path = BENCHMARK_DIR,
+    bench_dir: Path | None = None,
     sandbox_root: Path = DEFAULT_SANDBOX_ROOT,
     watchdog: Any = None,
     extra_headers: dict[str, str] | None = None,
     llm_fn: Callable[..., LLMCallResult] = openai_chat_completion,
     run_task_fn: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
-    if split == "heldout_test" and not allow_heldout_eval:
+    resolved_suite, resolved_bench_dir, suite_label = resolve_suite_and_dir(suite, split, bench_dir=bench_dir)
+    if split in ("heldout_test", "heldout_hard") and not allow_heldout_eval:
         raise PermissionError(
-            "Refusing to evaluate frozen heldout_test without explicit --allow-heldout-eval flag."
+            f"Refusing to evaluate frozen {split} without explicit --allow-heldout-eval flag."
         )
+
+    eff_protocol = (
+        ("pi_1_8_exact" if resolved_suite == "hard_v2" else "legacy_v012")
+        if protocol_mode == "auto"
+        else protocol_mode
+    )
 
     for a in arms:
         if a not in SUPPORTED_ARMS:
             raise ValueError(f"Unsupported arm '{a}'. Valid arms: {SUPPORTED_ARMS}")
 
-    manifest_check = verify_manifest(bench_dir)
-    if not manifest_check["ok"]:
-        raise RuntimeError(f"Benchmark SHA-256 verification failed: {manifest_check['errors']}")
-    leakage_check = verify_zero_leakage(bench_dir)
-    if not leakage_check["ok"]:
-        raise RuntimeError(f"Benchmark leakage verification failed: {leakage_check['violations']}")
+    if resolved_suite == "hard_v2":
+        manifest_check = verify_hard_manifest(resolved_bench_dir)
+        if not manifest_check["ok"]:
+            raise RuntimeError(f"Hard v2 SHA-256 verification failed: {manifest_check['errors']}")
+        leakage_check = verify_zero_leakage_hard(resolved_bench_dir)
+        if not leakage_check["ok"]:
+            raise RuntimeError(f"Hard v2 leakage/prompt verification failed: {leakage_check['violations']}")
+    else:
+        manifest_check = verify_manifest(resolved_bench_dir)
+        if not manifest_check["ok"]:
+            raise RuntimeError(f"Benchmark SHA-256 verification failed: {manifest_check['errors']}")
+        leakage_check = verify_zero_leakage(resolved_bench_dir)
+        if not leakage_check["ok"]:
+            raise RuntimeError(f"Benchmark leakage verification failed: {leakage_check['violations']}")
 
     suite_digest = manifest_check["digests"]["suite_digest"]
-    workspace_source = bench_dir / "workspaces" / split
-    cases = load_split_cases(split, bench_dir=bench_dir, tracks=tracks, limit=limit)
+    workspace_source = resolved_bench_dir / "workspaces" / split
+    cases = load_split_cases(split, suite=resolved_suite, bench_dir=resolved_bench_dir, tracks=tracks, limit=limit)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     raw_files: dict[str, str] = {}
@@ -193,6 +228,7 @@ def run_benchmark(
                     model=arm_model,
                     api_key=api_key,
                     sandbox_mode=sandbox_mode,
+                    protocol_mode=eff_protocol,
                     max_turns=max_turns,
                     max_wall_clock_s=max_wall_clock_s,
                     sandbox_root=sandbox_root,
@@ -214,11 +250,13 @@ def run_benchmark(
 
     comparisons = [] if fairness_audit_only else compare_arms(arm_summaries)
     summary = {
-        "suite": "PiMini-Bench v1",
+        "suite": suite_label,
+        "suite_id": resolved_suite,
         "split": split,
+        "protocol_mode": eff_protocol,
         "generated_at_cst": now_cst_iso(),
         "suite_digest_sha256": suite_digest,
-        "heldout_eval_authorized": split == "heldout_test" and allow_heldout_eval,
+        "heldout_eval_authorized": split in ("heldout_test", "heldout_hard") and allow_heldout_eval,
         "fairness_audit_only": fairness_audit_only,
         "raw_jsonl_files": raw_files,
         "raw_jsonl_sha256": raw_file_hashes,
@@ -234,7 +272,7 @@ def run_benchmark(
     summary_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     scorecard_md = generate_markdown_scorecard(
-        arm_summaries, comparisons, split=split, suite_digest=suite_digest
+        arm_summaries, comparisons, split=split, suite_digest=suite_digest, suite_name=suite_label
     )
     scorecard_path = out_dir / f"scorecard_{split}.md"
     scorecard_path.write_text(scorecard_md, encoding="utf-8")
@@ -242,8 +280,10 @@ def run_benchmark(
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="Run PiMini-Bench v1 multi-arm evaluation harness.")
-    p.add_argument("--split", choices=["calibration", "heldout_test"], default="calibration")
+    p = argparse.ArgumentParser(description="Run PiMini-Bench v1 / Hard v2 multi-arm evaluation harness.")
+    p.add_argument("--suite", choices=["v1", "hard_v2"], default=None, help="Benchmark suite (auto-inferred from --split if omitted).")
+    p.add_argument("--split", choices=["calibration", "heldout_test", "calibration_hard", "heldout_hard"], default="calibration")
+    p.add_argument("--protocol-mode", choices=["auto", "legacy_v012", "pi_1_8_exact"], default="auto")
     p.add_argument("--arms", default="arm0_bare,arm2_pimini", help="Comma-separated arms to evaluate.")
     p.add_argument("--base-url", required=True, help="OpenAI-compatible base URL (e.g. http://127.0.0.1:8080/v1).")
     p.add_argument("--model", required=True, help="Model identifier served at base-url.")
@@ -267,7 +307,9 @@ def main(argv: list[str] | None = None) -> int:
     tracks = [t.strip() for t in args.tracks.split(",") if t.strip()] if args.tracks else None
 
     summary = run_benchmark(
+        suite=args.suite,
         split=args.split,
+        protocol_mode=args.protocol_mode,
         arms=arms,
         base_url=args.base_url,
         model=args.model,

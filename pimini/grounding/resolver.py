@@ -7,7 +7,7 @@ from typing import Any
 
 from pimini.core.protocol import ToolCall
 
-BUILTIN_TOOLS = frozenset({"read", "edit", "write", "bash", "memory_search", "memory_propose"})
+BUILTIN_TOOLS = frozenset({"read", "edit", "write", "bash", "search", "memory_search", "memory_propose"})
 MCP_CANONICAL_RE = re.compile(r"^mcp__([a-z0-9][a-z0-9_-]*)__([a-z0-9][a-z0-9_-]*)$")
 
 _SPOOF_PATTERNS = (
@@ -192,6 +192,47 @@ class ToolRegistry:
                     f"argument {key!r} value {val!r} not in allowed enum {enum_vals}",
                     name,
                 )
+            # Validate nested array-of-object items (e.g. pi 1.8.0 edit.edits[].{oldText, newText}).
+            if expected_type == "array" and isinstance(val, list) and isinstance(prop_schema.get("items"), dict):
+                item_schema = prop_schema["items"]
+                item_type = item_schema.get("type")
+                item_props = item_schema.get("properties") or {}
+                item_req = item_schema.get("required") or []
+                for idx_i, elem in enumerate(val):
+                    if item_type and not _check_json_type(elem, item_type):
+                        return ResolutionResult(
+                            False,
+                            "H5_TYPE_MISMATCH",
+                            f"argument {key}[{idx_i}] expects {item_type}, got {type(elem).__name__}",
+                            name,
+                        )
+                    if isinstance(elem, dict):
+                        for rk in item_req:
+                            if rk not in elem or elem[rk] is None:
+                                return ResolutionResult(
+                                    False,
+                                    "H3_MISSING_REQUIRED_KEY",
+                                    f"missing required key {rk!r} in {key}[{idx_i}]",
+                                    name,
+                                )
+                        if item_schema.get("additionalProperties", False) is False:
+                            extra_i = [k for k in elem if k not in item_props]
+                            if extra_i:
+                                return ResolutionResult(
+                                    False,
+                                    "H4_UNDECLARED_KEY",
+                                    f"undeclared key(s) {extra_i} in {key}[{idx_i}]",
+                                    name,
+                                )
+                        for ik, iv in elem.items():
+                            if ik in item_props and item_props[ik].get("type"):
+                                if not _check_json_type(iv, item_props[ik]["type"]):
+                                    return ResolutionResult(
+                                        False,
+                                        "H5_TYPE_MISMATCH",
+                                        f"key {key}[{idx_i}].{ik} expects {item_props[ik]['type']}, got {type(iv).__name__}",
+                                        name,
+                                    )
             normalized[key] = val
 
         return ResolutionResult(True, "OK", "resolved", name, normalized)
@@ -215,6 +256,31 @@ def detect_raw_json_tool_spoofing(text: str) -> list[str]:
         except json.JSONDecodeError:
             pass
     return hits
+
+
+def build_registry_for_mode(
+    protocol_mode: str = "pi_1_8_exact",
+    enable_memory: bool = True,
+) -> ToolRegistry:
+    """Build closed-world registry for either Stage 3 canonical pi_1_8_exact or legacy_v012."""
+    if protocol_mode == "legacy_v012":
+        return build_default_registry(enable_memory=enable_memory)
+    if protocol_mode != "pi_1_8_exact":
+        raise ValueError(f"unsupported protocol_mode: {protocol_mode!r}")
+
+    from pimini.core.contract import pi18_tool_specs
+
+    reg = ToolRegistry()
+    for item in pi18_tool_specs(enable_memory=enable_memory):
+        reg.register(
+            ToolSpec(
+                name=item["name"],
+                description=item["description"],
+                parameters=item["parameters"],
+                source="builtin",
+            )
+        )
+    return reg
 
 
 def build_default_registry(enable_memory: bool = True) -> ToolRegistry:

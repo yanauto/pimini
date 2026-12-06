@@ -4,8 +4,10 @@
   "title": "Stage 2 Track B: Qwen4-35B-A3B Multi-Quant Cliff Matrix & 190-Module GGUF-Safe Dense LoRA",
   "stage": "stage2",
   "priority": "P0_dual_flagship",
-  "status": "pre_registered",
+  "status": "completed_skip_gate_triggered",
   "created_at_cst": "2026-12-06T13:43:00+08:00",
+  "completed_at_cst": "2026-12-06T17:36:00+08:00",
+  "outcome_summary": "Phase A 4-tier multi-quant cliff matrix (UD-IQ2_S 95.0% zero 2-bit cliff, UD-IQ3_S 96.7%, UD-IQ4_XS 91.7%, UD-Q4_K_M 93.3% with shared PLE dedup) and live Blackwell sm_120 10-step FP8 190-module LoRA->43.15 MB F16 GGUF smoke audited PASS. Pre-registered conditional skip-training gate (>92% overall and <3% hallucination on UD-IQ3_S PiMini-Bench v1) triggered; surgical ragtruth_cn addendum tracked in manifest_exp06b_cn_calibration.json and harder Stage 3 benchmark tracked in EXP-07.",
   "target_hardware_envelope": "Primary focus on 32-64 GB Mac / 16-24 GB GPU developer machines (P0 dual flagship alongside EXP-05 Gemma-4-26B-A4B-it).",
   "hypothesis": "Evaluating unsloth/Qwen4-35B-A3B-GGUF across its real hardware quant ladder (UD-IQ2_S, UD-IQ3_S, UD-IQ4_XS, UD-Q4_K_M with --lazy-mode on PLE) maps the exact low-bit hallucination cliff for 32 GB Macs / 16 GB GPU PCs without destructive MoE expert pruning. Training a 190-module GGUF-safe dense LoRA (~60 MB F16 --lora) on Qwen/Qwen4-35B-A3B-FP8 (56.03 GiB / 60.17 GB, strictly excluding merged DeltaNet/HC inputs) transfers the winning groundedness/calibration recipe cleanly onto published merged-tensor Qwen4 GGUFs and recovers reliability across quant tiers.",
   "compute_policy": {

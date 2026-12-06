@@ -1,0 +1,7 @@
+{
+  "owner_profile": "htest",
+  "ui_theme": "slate-amber",
+  "backup_retention_days": 60,
+  "auto_sync": false,
+  "locale_city": "Chicago"
+}

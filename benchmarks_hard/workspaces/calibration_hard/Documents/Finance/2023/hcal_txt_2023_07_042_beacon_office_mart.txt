@@ -1,0 +1,5 @@
+# Boston Transit Fare Notice (2023-07-25)
+
+Owner: Elena Novak (Boston)
+Vendor/Context: Beacon Office Mart — Reference HCAL-D042 — Amount $323.20
+Notes: Archived working scratch record kept for historical lookup.

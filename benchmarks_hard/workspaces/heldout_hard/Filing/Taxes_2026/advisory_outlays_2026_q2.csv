@@ -1,0 +1,7 @@
+tx_day,group_name,vendor_name,cost_usd,pay_channel,detail_note
+2026-04-05,cloud,Midwest Cloud Vault,55.0,card,compute seat
+2026-04-17,equipment,Millennium Supply,108.5,card,sample vials
+2026-05-04,transit,Great Lakes Express,268.0,card,summit flight
+2026-05-16,equipment,Wicker Tools,66.0,card,torque wrench
+2026-05-28,meals,Evanston Grocer,52.0,debit,team snacks
+2026-06-10,cloud,Midwest Cloud Vault,55.0,card,compute seat

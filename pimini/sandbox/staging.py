@@ -112,6 +112,46 @@ class StagingArea:
         updated = current.replace(old_text, new_text, 1)
         return self.stage_write(rel, updated)
 
+    def stage_edits(self, raw_path: str, edits: list[dict[str, str]]) -> StagedChange:
+        """Apply pi 1.8.0-style non-overlapping targeted edits against the original file into staging."""
+        if not edits:
+            raise ValueError("edits must be a non-empty array of {oldText, newText}")
+        rel, ws_target, st_target = self._rel_and_targets(raw_path)
+        if st_target.is_file():
+            current = st_target.read_text(encoding="utf-8", errors="replace")
+        elif ws_target.is_file():
+            current = ws_target.read_text(encoding="utf-8", errors="replace")
+        else:
+            raise FileNotFoundError(f"cannot edit missing file: {rel}")
+
+        spans: list[tuple[int, int, str]] = []
+        for idx, item in enumerate(edits):
+            old_t = str(item.get("oldText", ""))
+            new_t = str(item.get("newText", ""))
+            if not old_t:
+                raise ValueError(f"edits[{idx}].oldText must be non-empty")
+            count = current.count(old_t)
+            if count == 0:
+                raise ValueError(f"edits[{idx}].oldText not found in {rel}")
+            if count > 1:
+                raise ValueError(f"edits[{idx}].oldText matched {count} times in {rel}; provide unique context")
+            start = current.index(old_t)
+            spans.append((start, start + len(old_t), new_t))
+
+        spans.sort(key=lambda s: s[0])
+        for i in range(1, len(spans)):
+            if spans[i][0] < spans[i - 1][1]:
+                raise ValueError("overlapping edits[] regions are not allowed; merge nearby edits")
+
+        parts: list[str] = []
+        pos = 0
+        for start, end, repl in spans:
+            parts.append(current[pos:start])
+            parts.append(repl)
+            pos = end
+        parts.append(current[pos:])
+        return self.stage_write(rel, "".join(parts))
+
     def list_staged(self) -> list[StagedChange]:
         return [self._changes[k] for k in sorted(self._changes)]
 

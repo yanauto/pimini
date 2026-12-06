@@ -1,0 +1,5 @@
+# Boston Transit Fare Notice (2024-11-14)
+
+Owner: Elena Novak (Boston)
+Vendor/Context: Brookline Market — Reference HCAL-D106 — Amount $173.60
+Notes: Archived working scratch record kept for historical lookup.

@@ -1,0 +1,5 @@
+# Loop Paper Goods — Assay Protocol Note [2024-01-19]
+
+Maintainer: Marcus Vance (Chicago)
+Filing Code: HTEST-R072 | Recorded Value: $423.70
+Summary: Legacy reference snapshot preserved in desk archive.

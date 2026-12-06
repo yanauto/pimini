@@ -24,8 +24,13 @@ def run_task(
     watchdog: Any = None,
     extra_headers: dict[str, str] | None = None,
     max_tokens: int = 2048,
+    protocol_mode: str = "pi_1_8_exact",
+    temperature: float = 0.0,
+    seed: int | None = None,
+    extra_body: dict[str, Any] | None = None,
+    enable_citation_repair: bool = True,
 ) -> TaskResult:
-    """Public PiMini v0.1 task contract shared by CLI, daemon, and PiMini-Bench eval harness."""
+    """Public PiMini v0.2 task contract shared by CLI, daemon, Headless Gym, and Stage 3 rollouts."""
     return run_agent_loop(
         workspace_dir=Path(workspace_dir),
         state_dir=Path(state_dir),
@@ -44,6 +49,11 @@ def run_task(
         watchdog=watchdog,
         extra_headers=extra_headers,
         max_tokens=max_tokens,
+        protocol_mode=protocol_mode,
+        temperature=temperature,
+        seed=seed,
+        extra_body=extra_body,
+        enable_citation_repair=enable_citation_repair,
     )
 
 

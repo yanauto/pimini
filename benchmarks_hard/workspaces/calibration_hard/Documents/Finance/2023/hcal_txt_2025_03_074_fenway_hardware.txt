@@ -1,0 +1,5 @@
+# Boston Transit Fare Notice (2025-03-06)
+
+Owner: Elena Novak (Boston)
+Vendor/Context: Fenway Hardware — Reference HCAL-D074 — Amount $38.40
+Notes: Archived working scratch record kept for historical lookup.

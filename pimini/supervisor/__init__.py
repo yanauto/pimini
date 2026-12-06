@@ -7,6 +7,10 @@ def __getattr__(name: str):
         from pimini.supervisor import llama_mgr
 
         return getattr(llama_mgr, name)
+    if name in {"PiRunResult", "PiSessionSupervisor", "PiSupervisorConfig", "resolve_extension_entry", "resolve_isolated_pi_cli"}:
+        from pimini.supervisor import pi_mgr
+
+        return getattr(pi_mgr, name)
     raise AttributeError(f"module 'pimini.supervisor' has no attribute {name!r}")
 
 
@@ -16,8 +20,13 @@ __all__ = [
     "LlamaServerConfig",
     "LlamaServerManager",
     "LlamaSupervisor",
+    "PiRunResult",
+    "PiSessionSupervisor",
+    "PiSupervisorConfig",
     "TierMinus1Daemon",
     "TierMinusOneDaemon",
     "is_on_ac_power",
     "measure_process_rss_mb",
+    "resolve_extension_entry",
+    "resolve_isolated_pi_cli",
 ]

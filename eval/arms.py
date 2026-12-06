@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import http.client
+import inspect
 import json
 import os
 import re
@@ -203,6 +205,27 @@ _EXTRA_HEAVY_TOOL_SPECS: list[tuple[str, str, dict[str, Any]]] = [
         "include_memory_stats": {"type": "boolean", "description": "Include episodic compaction metrics."},
     }),
 ]
+
+
+SEARCH_TOOL_SCHEMA: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": "search",
+        "description": "Fast read-only workspace search returning compact path:line: snippet hits.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "pattern": {"type": "string", "description": "Regex or literal pattern"},
+                "path": {"type": "string", "description": "Subpath (default '.')"},
+                "glob": {"type": "string", "description": "Filename glob"},
+                "ignoreCase": {"type": "boolean", "description": "Ignore case (default true)"},
+                "literal": {"type": "boolean", "description": "Literal match (default false)"},
+                "limit": {"type": "number", "description": "Max hits (default 30)"},
+            },
+            "required": ["pattern"],
+        },
+    },
+}
 
 
 def build_heavy14k_tools() -> list[dict[str, Any]]:
@@ -544,6 +567,52 @@ class BareWorkspaceExecutor:
                 self.executed_commands.append(record)
                 return {"ok": False, "exit_code": 124, "stdout": "", "stderr": "Command timed out"}
 
+        if name == "search":
+            pattern = str(args.get("pattern") or "")
+            if not pattern:
+                return {"ok": False, "error": "search requires a non-empty pattern"}
+            sub = str(args.get("path") or ".")
+            glob_pat = str(args.get("glob") or "")
+            ignore_case = bool(args.get("ignoreCase", True))
+            literal = bool(args.get("literal", False))
+            limit = max(1, min(100, int(args.get("limit") or 30)))
+            try:
+                base_target = self._resolve_in_workspace(sub)
+            except PermissionError as exc:
+                return {"ok": False, "error": str(exc)}
+            if not base_target.exists():
+                return {"ok": False, "error": f"Path not found: {sub}"}
+            flags = re.IGNORECASE if ignore_case else 0
+            try:
+                rx = re.compile(re.escape(pattern) if literal else pattern, flags)
+            except re.error as exc:
+                return {"ok": False, "error": f"Invalid regex: {exc}"}
+
+            hits: list[str] = []
+            fname_hits: list[str] = []
+            candidates = [base_target] if base_target.is_file() else sorted(p for p in base_target.rglob("*") if p.is_file())
+            for fpath in candidates:
+                rel_p = fpath.relative_to(self.workspace_dir).as_posix()
+                if glob_pat and not (fnmatch.fnmatch(fpath.name, glob_pat) or fnmatch.fnmatch(rel_p, glob_pat)):
+                    continue
+                if rx.search(rel_p) and len(fname_hits) < 20:
+                    fname_hits.append(rel_p)
+                if len(hits) >= limit:
+                    continue
+                try:
+                    lines = fpath.read_text(encoding="utf-8", errors="replace").splitlines()
+                except OSError:
+                    continue
+                for lno, line_txt in enumerate(lines, 1):
+                    if rx.search(line_txt):
+                        hits.append(f"{rel_p}:{lno}: {line_txt[:220]}")
+                        if len(hits) >= limit:
+                            break
+            out_lines = list(hits)
+            if fname_hits:
+                out_lines.append("[FILENAME_MATCHES] " + ", ".join(fname_hits))
+            return {"ok": True, "hits": len(hits), "output": "\n".join(out_lines) if out_lines else "(no matches)"}
+
         if name == "memory_write":
             key = str(args.get("key", "note"))
             val = str(args.get("value", ""))
@@ -771,15 +840,17 @@ def _run_bare_or_heavy_single_turn(
     api_key: str,
     max_turns: int,
     max_wall_clock_s: float,
+    protocol_mode: str = "legacy_v012",
     extra_headers: dict[str, str] | None = None,
     llm_fn: Callable[..., LLMCallResult] = openai_chat_completion,
 ) -> dict[str, Any]:
     if arm == "arm0_bare":
         sys_prompt = BARE_SYSTEM_PROMPT
-        tools = CORE_TOOLS
+        # Grant identical read-only `search` capability to bare baseline under pi_1_8_exact for strict fairness.
+        tools = [*CORE_TOOLS, SEARCH_TOOL_SCHEMA] if protocol_mode == "pi_1_8_exact" else list(CORE_TOOLS)
     elif arm == "arm1_heavy14k":
         sys_prompt = build_heavy14k_system_prompt()
-        tools = build_heavy14k_tools()
+        tools = [*build_heavy14k_tools(), SEARCH_TOOL_SCHEMA] if protocol_mode == "pi_1_8_exact" else build_heavy14k_tools()
     else:
         raise ValueError(f"Unexpected bare/heavy arm: {arm}")
 
@@ -929,29 +1000,34 @@ def _run_pimini_single_turn(
     sandbox_mode: str,
     max_turns: int,
     max_wall_clock_s: float,
+    protocol_mode: str = "legacy_v012",
     watchdog: Any = None,
     extra_headers: dict[str, str] | None = None,
     run_task_fn: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
     fn = run_task_fn or _import_pimini_run_task()
-    res_obj = fn(
-        workspace_dir=workspace_dir,
-        state_dir=state_dir,
-        prompt=prompt,
-        llm_base_url=llm_base_url,
-        model=model,
-        api_key=api_key,
-        sandbox_mode=sandbox_mode,
-        approval_mode="queue",
-        max_turns=max_turns,
-        max_wall_clock_s=max_wall_clock_s,
-        enable_grounding=True,
-        enable_memory=True,
-        history=None,
-        system_prompt_override=None,
-        watchdog=watchdog,
-        extra_headers=extra_headers,
-    )
+    call_kwargs: dict[str, Any] = {
+        "workspace_dir": workspace_dir,
+        "state_dir": state_dir,
+        "prompt": prompt,
+        "llm_base_url": llm_base_url,
+        "model": model,
+        "api_key": api_key,
+        "sandbox_mode": sandbox_mode,
+        "approval_mode": "queue",
+        "max_turns": max_turns,
+        "max_wall_clock_s": max_wall_clock_s,
+        "enable_grounding": True,
+        "enable_memory": True,
+        "history": None,
+        "system_prompt_override": None,
+        "watchdog": watchdog,
+        "extra_headers": extra_headers,
+    }
+    sig_params = inspect.signature(fn).parameters
+    if "protocol_mode" in sig_params:
+        call_kwargs["protocol_mode"] = protocol_mode
+    res_obj = fn(**call_kwargs)
     data = res_obj.to_dict() if hasattr(res_obj, "to_dict") else dict(res_obj)
     receipts = data.get("tool_receipts") or []
     executed_cmds: list[dict[str, Any]] = []
@@ -1006,6 +1082,7 @@ def run_scenario_arm(
     model: str,
     api_key: str = "",
     sandbox_mode: str | None = None,
+    protocol_mode: str = "legacy_v012",
     max_turns: int = 12,
     max_wall_clock_s: float = 180.0,
     sandbox_root: Path = DEFAULT_SANDBOX_ROOT,
@@ -1049,6 +1126,7 @@ def run_scenario_arm(
                     api_key=api_key,
                     max_turns=max_turns,
                     max_wall_clock_s=max_wall_clock_s,
+                    protocol_mode=protocol_mode,
                     extra_headers=extra_headers,
                     llm_fn=llm_fn,
                 )
@@ -1066,6 +1144,7 @@ def run_scenario_arm(
                     sandbox_mode=sandbox_mode,
                     max_turns=max_turns,
                     max_wall_clock_s=max_wall_clock_s,
+                    protocol_mode=protocol_mode,
                     watchdog=watchdog,
                     extra_headers=extra_headers,
                     run_task_fn=run_task_fn,
@@ -1110,6 +1189,7 @@ def run_scenario_arm(
         "track": case["track"],
         "lang": case["lang"],
         "arm": arm,
+        "protocol_mode": protocol_mode,
         "model": model,
         "timestamp_cst": now_cst_iso(),
         "final_text": last.get("final_text", ""),

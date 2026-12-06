@@ -4,8 +4,10 @@
   "title": "Stage 2 P0/P1 Track: Gemma-4-26B-A4B-it (P0 Flagship) & Gemma-4-12B-it (P1 16 GB Floor) Multi-Quant Matrix & Anti-Lazy-Agent GGUF-LoRA",
   "stage": "stage2",
   "priority": "P0_dual_flagship_with_P1_12B_floor",
-  "status": "pre_registered",
+  "status": "completed_weights_rejected",
   "created_at_cst": "2026-12-06T13:43:00+08:00",
+  "completed_at_cst": "2026-12-06T20:06:00+08:00",
+  "outcome_summary": "Phase A multi-quant matrix (26B QAT q4_0/UD-Q4_K_XL/UD-Q6_K/Q8_0 + 12B floor) and 205-module BF16->GGUF LoRA toolchain audited PASS. Phase B off-policy adapters G1 and G2 rejected per pre-registered Kill-Gates (G2 s1.0 hit 83.3% raw / 85.0% fixed cal60, 100% honesty, 2.84x faster p95, +16.8pp SafeAgents, +4.0pp IFEval, but missed +8.0pp primary gate and regressed -4.7pp on ragtruth_cn); zero adapter weights uploaded, heldout_test untouched, superseded by Stage 3 EXP-08 on-policy multi-turn trajectory DPO.",
   "target_hardware_envelope": "Primary focus on 32-64 GB Mac / 16-24 GB GPU developer machines (P0: Gemma-4-26B-A4B-it); 16 GB Mac / 12 GB GPU compatibility floor via zero-training benchmark first (P1: Gemma-4-12B-it). Gemma-4-E2B and Gemma-4-E4B are DROPPED (zero Stage 2 compute).",
   "hypothesis": "Gemma-4-26B-A4B-it (official QAT q4_0 14.44 GB + Q6_K/Q8_0, Apache-2.0) is the strongest unpruned 32 GB Mac / 16 GB GPU alternative to Qwen4-35B-A3B, but community reports flag multi-turn 'lazy agent' early-stopping in tool loops. Measuring the Gemma-4-26B-A4B-it (P0) and Gemma-4-12B-it (P1) multi-quant matrices under PiMini v0.1.2 quantifies real early-stopping and calibration gaps; training a standard unmerged GGUF-LoRA (q/k/v/o_proj + dense/shared projections, no lm_head/embed_tokens) on permissive groundedness, abstention, and multi-turn tool-completion traces eliminates early stopping and improves live-GGUF groundedness/AURC without degrading IFEval/BFCL or inflating FRR.",
   "compute_policy": {

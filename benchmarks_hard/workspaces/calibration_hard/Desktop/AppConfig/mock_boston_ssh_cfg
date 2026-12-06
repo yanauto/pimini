@@ -1,0 +1,4 @@
+Host hcal-studio-box
+    HostName 10.40.1.12
+    Port 2240
+    User hcal-user

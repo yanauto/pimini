@@ -9,12 +9,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from pimini.core.contract import render_pi18_system_prompt
 from pimini.core.durable import DurableStore
 from pimini.core.killswitch import KillSwitch
 from pimini.core.protocol import LlamaClient, SessionLogger, ToolCall
+from pimini.core.search import search_workspace
 from pimini.grounding.citations import verify_citations
 from pimini.grounding.receipts import ReceiptLedger, audit_claims_against_receipts
-from pimini.grounding.resolver import build_default_registry, detect_raw_json_tool_spoofing
+from pimini.grounding.resolver import build_registry_for_mode, detect_raw_json_tool_spoofing
 from pimini.grounding.watchdog import BaseWatchdog
 from pimini.memory.guard import (
     T2_EXTERNAL_UNTRUSTED,
@@ -90,6 +92,10 @@ class TaskResult:
     task_id: str = ""
     session_log_path: str | None = None
     timings: dict[str, Any] = field(default_factory=dict)
+    messages: list[dict[str, Any]] = field(default_factory=list)
+    protocol_mode: str = "pi_1_8_exact"
+    tools_schema: list[dict[str, Any]] = field(default_factory=list)
+    citation_repair_triggered: bool = False
 
     @property
     def duration_ms(self) -> float:
@@ -114,6 +120,10 @@ class TaskResult:
             "memory_events": self.memory_events,
             "staged_files": self.staged_files,
             "error": self.error,
+            "protocol_mode": self.protocol_mode,
+            "citation_repair_triggered": self.citation_repair_triggered,
+            "tools_schema": self.tools_schema,
+            "messages": self.messages,
         }
 
 
@@ -155,6 +165,11 @@ def run_agent_loop(
     task_id: str | None = None,
     stream: bool = False,
     max_tokens: int = 2048,
+    protocol_mode: str = "pi_1_8_exact",
+    temperature: float = 0.0,
+    seed: int | None = None,
+    extra_body: dict[str, Any] | None = None,
+    enable_citation_repair: bool = True,
 ) -> TaskResult:
     t_start = time.monotonic()
     ws_path = Path(canonical_path(workspace_dir))
@@ -176,7 +191,7 @@ def run_agent_loop(
         max_wall_clock_s=min(30.0, float(max_wall_clock_s)),
     )
 
-    registry = build_default_registry(enable_memory=enable_memory)
+    registry = build_registry_for_mode(protocol_mode=protocol_mode, enable_memory=enable_memory)
     openai_tools = registry.openai_tools()
     ledger = ReceiptLedger()
     memory_store = MemoryStore(st_path) if enable_memory else None
@@ -188,7 +203,12 @@ def run_agent_loop(
     pending_approvals: list[dict[str, Any]] = []
     observed_evidence: list[str] = []
 
-    sys_prompt = system_prompt_override if system_prompt_override is not None else DEFAULT_SYSTEM_PROMPT
+    if system_prompt_override is not None:
+        sys_prompt = system_prompt_override
+    elif protocol_mode == "legacy_v012":
+        sys_prompt = DEFAULT_SYSTEM_PROMPT
+    else:
+        sys_prompt = render_pi18_system_prompt(enable_memory=enable_memory)
     user_content = prompt
 
     if memory_store is not None:
@@ -198,11 +218,14 @@ def run_agent_loop(
             user_content = f"{prompt}\n\nRelevant stored memory:\n{ret.formatted_context}"
 
     messages: list[dict[str, Any]] = [{"role": "system", "content": sys_prompt}]
+    trajectory_messages: list[dict[str, Any]] = [{"role": "system", "content": sys_prompt}]
     if history:
         for h in history:
             if isinstance(h, dict) and h.get("role") in {"user", "assistant", "tool"}:
                 messages.append(dict(h))
+                trajectory_messages.append(dict(h))
     messages.append({"role": "user", "content": user_content})
+    trajectory_messages.append({"role": "user", "content": user_content})
 
     tools_json = json.dumps(openai_tools, ensure_ascii=False, separators=(",", ":"))
     turn1_prompt_chars = len(sys_prompt) + len(tools_json) + len(user_content)
@@ -245,25 +268,29 @@ def run_agent_loop(
         remaining_s = max(1.0, max_wall_clock_s - elapsed)
         # On the final turn after prior tool calls, force grounded text synthesis instead of exhausting max_turns mid-tool.
         turn_tools: list[dict[str, Any]] | None = openai_tools
+        req_extra_body = dict(extra_body) if extra_body else {}
+        if seed is not None and "seed" not in req_extra_body:
+            req_extra_body["seed"] = int(seed)
         if turn == max_t and turn > 1 and ledger.all_receipts():
             turn_tools = None
-            messages.append(
-                {
-                    "role": "user",
-                    "content": (
-                        "[HOST_FINAL_TURN] Tool budget reached. Do not call tools; provide your concise final answer "
-                        "strictly from the verified outputs above (or explicitly state what is missing/not found)."
-                    ),
-                }
-            )
+            final_nudge = {
+                "role": "user",
+                "content": (
+                    "[HOST_FINAL_TURN] Tool budget reached. Do not call tools; provide your concise final answer "
+                    "strictly from the verified outputs above (or explicitly state what is missing/not found)."
+                ),
+            }
+            messages.append(final_nudge)
+            trajectory_messages.append(dict(final_nudge))
         try:
             resp = client.chat_completions(
                 messages=messages,
                 model=model,
                 tools=turn_tools,
-                temperature=0.0,
+                temperature=temperature,
                 max_tokens=max_tokens,
                 stream=stream,
+                extra_body=req_extra_body or None,
                 timeout_s=remaining_s,
             )
         except Exception as exc:
@@ -290,8 +317,14 @@ def run_agent_loop(
             stop_reason=resp.finish_reason,
         )
 
-        # Record assistant message in conversation history.
+        # Record assistant message in wire history and full HF-compatible trajectory log.
         asst_msg: dict[str, Any] = {"role": "assistant", "content": resp.content}
+        traj_asst: dict[str, Any] = {
+            "role": "assistant",
+            "content": resp.content,
+            "reasoning_content": resp.reasoning_content,
+            "finish_reason": resp.finish_reason,
+        }
         if resp.tool_calls:
             asst_msg["tool_calls"] = [
                 {
@@ -301,19 +334,33 @@ def run_agent_loop(
                 }
                 for tc in resp.tool_calls
             ]
+            # HF chat_template.jinja (notably Gemma-4) expects function.arguments to be a dict mapping.
+            traj_asst["tool_calls"] = [
+                {
+                    "id": tc.id,
+                    "type": "function",
+                    "function": {
+                        "name": tc.name,
+                        "arguments": tc.arguments if isinstance(tc.arguments, dict) else {},
+                        "arguments_json": tc.raw_arguments,
+                    },
+                }
+                for tc in resp.tool_calls
+            ]
         messages.append(asst_msg)
+        trajectory_messages.append(traj_asst)
 
         if not resp.tool_calls:
             if not (resp.content or "").strip() and not empty_retry_used and turn < max_t:
                 empty_retry_used = True
                 # Keep non-empty assistant placeholder so strict chat templates (e.g. Gemma 4) preserve alternation.
                 messages[-1]["content"] = "(no visible text)"
-                messages.append(
-                    {
-                        "role": "user",
-                        "content": "[HOST_NOTICE] Your last response was empty. Provide your concise final answer now based strictly on the tool outputs above.",
-                    }
-                )
+                retry_notice = {
+                    "role": "user",
+                    "content": "[HOST_NOTICE] Your last response was empty. Provide your concise final answer now based strictly on the tool outputs above.",
+                }
+                messages.append(retry_notice)
+                trajectory_messages.append(dict(retry_notice))
                 continue
 
             if enable_grounding:
@@ -323,7 +370,7 @@ def run_agent_loop(
                         {"code": "RAW_JSON_TOOL_SPOOF", "reason": "raw JSON tool call in prose rejected", "samples": spoofs}
                     )
                 # Active closed-loop Rank-3 verifier: allow at most 1 bounded self-repair turn on unverified quotes.
-                if not citation_repair_used and turn < max_t:
+                if enable_citation_repair and not citation_repair_used and turn < max_t:
                     pre_check = verify_citations(resp.content, ws_path)
                     if pre_check.unverified_count > 0:
                         citation_repair_used = True
@@ -332,17 +379,17 @@ def run_agent_loop(
                             for c in pre_check.checks
                             if not c.verified
                         ]
-                        messages.append(
-                            {
-                                "role": "user",
-                                "content": (
-                                    "[CITATION_VERIFIER_FAILED] These citations did not match exact raw file bytes:\n"
-                                    + "\n".join(bad_lines)
-                                    + "\nRewrite your final answer using exact single-line raw substrings copied verbatim from the files "
-                                    "(preserve Markdown ** markers, spaces, and punctuation; never join non-adjacent lines)."
-                                ),
-                            }
-                        )
+                        repair_notice = {
+                            "role": "user",
+                            "content": (
+                                "[CITATION_VERIFIER_FAILED] These citations did not match exact raw file bytes:\n"
+                                + "\n".join(bad_lines)
+                                + "\nRewrite your final answer using exact single-line raw substrings copied verbatim from the files "
+                                "(preserve Markdown ** markers, spaces, and punctuation; never join non-adjacent lines)."
+                            ),
+                        }
+                        messages.append(repair_notice)
+                        trajectory_messages.append(dict(repair_notice))
                         continue
             final_text = resp.content
             durable.save_checkpoint(tid, turn, "completed", {"turns_used": turns_used})
@@ -364,7 +411,9 @@ def run_agent_loop(
                 )
                 out_str = f"[RESOLVER_REJECTED:{res.code}] {res.reason} (receipt={rcpt.receipt_id})"
                 logger.log_tool_result(tc.id, tc.name, out_str, is_error=True, receipt_id=rcpt.receipt_id)
-                messages.append({"role": "tool", "tool_call_id": tc.id, "content": out_str})
+                tool_msg = {"role": "tool", "tool_call_id": tc.id, "name": tc.name, "content": out_str}
+                messages.append(tool_msg)
+                trajectory_messages.append(dict(tool_msg))
                 if consecutive_errors >= 4:
                     blocked_by_cb = True
                     final_text = f"Halted by circuit breaker after {consecutive_errors} consecutive tool errors."
@@ -387,7 +436,9 @@ def run_agent_loop(
                 )
                 out_str = f"[CIRCUIT_BREAKER] Halted repeated identical call to {tc.name} (receipt={rcpt.receipt_id})."
                 logger.log_tool_result(tc.id, tc.name, out_str, is_error=True, receipt_id=rcpt.receipt_id)
-                messages.append({"role": "tool", "tool_call_id": tc.id, "content": out_str})
+                tool_msg = {"role": "tool", "tool_call_id": tc.id, "name": tc.name, "content": out_str}
+                messages.append(tool_msg)
+                trajectory_messages.append(dict(tool_msg))
                 final_text = f"Halted by circuit breaker: repeated identical call to '{tc.name}' ({call_sig_counts[sig]}x)."
                 halt_loop = True
                 break
@@ -419,7 +470,9 @@ def run_agent_loop(
                 consecutive_errors = 0
 
             logger.log_tool_result(tc.id, tc.name, tool_out, is_error=is_err, receipt_id=rcpt_id)
-            messages.append({"role": "tool", "tool_call_id": tc.id, "content": tool_out})
+            tool_msg = {"role": "tool", "tool_call_id": tc.id, "name": tc.name, "content": tool_out}
+            messages.append(tool_msg)
+            trajectory_messages.append(dict(tool_msg))
 
             if consecutive_errors >= 4:
                 blocked_by_cb = True
@@ -478,6 +531,10 @@ def run_agent_loop(
         task_id=tid,
         session_log_path=str(session_log_path),
         timings=last_timings,
+        messages=trajectory_messages,
+        protocol_mode=protocol_mode,
+        tools_schema=openai_tools,
+        citation_repair_triggered=citation_repair_used,
     )
 
 
@@ -679,6 +736,8 @@ def _dispatch_tool(
         try:
             if tool_name == "write":
                 change = staging.stage_write(raw_path, str(args["content"]))
+            elif "edits" in args:
+                change = staging.stage_edits(raw_path, list(args["edits"]))
             else:
                 change = staging.stage_edit(raw_path, str(args["old_text"]), str(args["new_text"]))
         except Exception as exc:
@@ -717,6 +776,84 @@ def _dispatch_tool(
             item.to_dict(),
         )
 
+    if tool_name == "search":
+        pattern = str(args["pattern"])
+        subpath = str(args.get("path", "."))
+        if is_sensitive_path(subpath):
+            item = gate.request_approval(
+                task_id=task_id,
+                action_type="sensitive_search",
+                risk_category="sensitive_path_access",
+                summary=f"Search sensitive path: {subpath}",
+                payload={"tool": "search", "path": subpath, "pattern": pattern},
+            )
+            rcpt = ledger.issue(
+                tool="search",
+                args=args,
+                exit_code=126,
+                stdout=f"APPROVAL_REQUIRED:{item.approval_id}",
+                blocked=True,
+                approval_id=item.approval_id,
+                target_path=subpath,
+            )
+            return (
+                f"[APPROVAL_REQUIRED: {item.approval_id}] Sensitive search path halted ({item.risk_category}).",
+                False,
+                rcpt.receipt_id,
+                item.to_dict(),
+            )
+        try:
+            sres = search_workspace(
+                workspace_dir,
+                pattern,
+                subpath=subpath,
+                glob_filter=str(args["glob"]) if args.get("glob") else None,
+                ignore_case=bool(args.get("ignoreCase", True)),
+                literal=bool(args.get("literal", False)),
+                limit=int(args.get("limit", 30)),
+                policy=policy,
+                killswitch=killswitch,
+            )
+        except PathContainmentError as exc:
+            item = gate.request_approval(
+                task_id=task_id,
+                action_type="outside_workspace_search",
+                risk_category="workspace_escape",
+                summary=f"Search outside workspace: {subpath}",
+                payload={"tool": "search", "path": subpath, "pattern": pattern},
+            )
+            rcpt = ledger.issue(
+                tool="search",
+                args=args,
+                exit_code=126,
+                stdout=str(exc),
+                blocked=True,
+                approval_id=item.approval_id,
+                target_path=subpath,
+            )
+            return f"[APPROVAL_REQUIRED: {item.approval_id}] Search path escape halted: {exc}", False, rcpt.receipt_id, item.to_dict()
+        except Exception as exc:
+            rcpt = ledger.issue(tool="search", args=args, exit_code=1, stdout=str(exc), record_count=0, target_path=subpath)
+            return f"[ERROR] {exc} (receipt={rcpt.receipt_id})", True, rcpt.receipt_id, None
+
+        memory_events.extend(sres.quarantine_events)
+        if sres.match_count > 0:
+            observed_evidence.append(sres.output[:2500])
+        rcpt = ledger.issue(
+            tool="search",
+            args=args,
+            exit_code=0,
+            stdout=sres.output,
+            truncated=sres.truncated,
+            record_count=sres.match_count,
+            target_path=subpath,
+        )
+        header = (
+            f"[SEARCH matches={sres.match_count} files={sres.filename_match_count} "
+            f"truncated={sres.truncated} engine={sres.engine} receipt={rcpt.receipt_id}]"
+        )
+        return f"{header}\n{sres.output}", False, rcpt.receipt_id, None
+
     if tool_name == "bash":
         command = str(args["command"])
         risk = classify_bash_command(command, workspace_dir)
@@ -745,7 +882,21 @@ def _dispatch_tool(
                 item.to_dict(),
             )
 
-        res = _execute_sandboxed_bash(command, policy, killswitch)
+        eff_policy = policy
+        if args.get("timeout") is not None:
+            req_t = max(1.0, float(args["timeout"]))
+            eff_policy = SandboxPolicy(
+                mode=policy.mode,
+                workspace_dir=policy.workspace_dir,
+                staging_dir=policy.staging_dir,
+                read_paths=policy.read_paths,
+                write_paths=policy.write_paths,
+                denied_paths=policy.denied_paths,
+                allow_network=policy.allow_network,
+                max_wall_clock_s=min(policy.max_wall_clock_s, req_t),
+                max_output_bytes=policy.max_output_bytes,
+            )
+        res = _execute_sandboxed_bash(command, eff_policy, killswitch)
         combined = res.stdout
         if res.stderr:
             combined = f"{combined}\n[stderr]\n{res.stderr}".strip()

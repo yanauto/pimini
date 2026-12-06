@@ -1,0 +1,2 @@
+# Local workstation scheduled tasks (Marcus Vance)
+0 3 * * * /usr/local/bin/htest-snapshot --quiet

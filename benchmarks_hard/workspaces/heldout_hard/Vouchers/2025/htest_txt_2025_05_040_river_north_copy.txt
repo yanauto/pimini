@@ -1,0 +1,5 @@
+# River North Copy — Assay Protocol Note [2025-05-11]
+
+Maintainer: Marcus Vance (Chicago)
+Filing Code: HTEST-R040 | Recorded Value: $288.50
+Summary: Legacy reference snapshot preserved in desk archive.

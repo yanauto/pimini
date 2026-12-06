@@ -1,0 +1,5 @@
+# Fulton Frame Shop — Assay Protocol Note [2026-09-27]
+
+Maintainer: Marcus Vance (Chicago)
+Filing Code: HTEST-R104 | Recorded Value: $138.90
+Summary: Legacy reference snapshot preserved in desk archive.

@@ -195,6 +195,48 @@ def _cmd_kill(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_pi(args: argparse.Namespace) -> int:
+    from pimini.supervisor.pi_mgr import PiSessionSupervisor, PiSupervisorConfig
+
+    state_dir = Path(args.pi_state_dir or args.state_dir)
+    cfg = PiSupervisorConfig(
+        workspace_dir=Path(args.workspace),
+        state_dir=state_dir,
+        model=args.model,
+        base_url=args.base_url,
+        api_key=args.api_key or os.environ.get("PIMINI_API_KEY", ""),
+        model_path=args.model_path,
+        llama_bin=args.llama_bin,
+        port=args.port,
+        ctx_size=args.ctx_size,
+        idle_ttl_s=args.idle_ttl,
+        lora_path=args.lora,
+        slot_save_path=args.slot_save_path,
+        sandbox_mode=args.sandbox,
+        approval_mode=args.approval_mode,
+        enable_memory=args.enable_memory,
+        pi_cli_path=args.pi_cli or None,
+    )
+    sup = PiSessionSupervisor(cfg)
+    if args.prompt is not None:
+        res = sup.run_prompt(
+            args.prompt,
+            mode=args.mode,
+            timeout_s=args.timeout,
+            approval_mode="queue" if args.approval_mode == "auto" else args.approval_mode,
+            thinking=args.thinking or None,
+        )
+        if args.json:
+            print(json.dumps(res.to_dict(), ensure_ascii=False, indent=2))
+        else:
+            if res.stdout:
+                sys.stdout.write(res.stdout)
+            if res.stderr:
+                sys.stderr.write(res.stderr)
+        return res.exit_code
+    return sup.run_interactive(thinking=args.thinking or None)
+
+
 def _cmd_doctor(args: argparse.Namespace) -> int:
     import platform
     import shutil
@@ -289,6 +331,30 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp_doc = sub.add_parser("doctor", help="Check local sandbox, llama-server, RSS, and power status")
     sp_doc.set_defaults(func=_cmd_doctor)
+
+    sp_pi = sub.add_parser("pi", help="Launch isolated pi 1.8.0 with pimini-pi-ext + managed llama-server")
+    sp_pi.add_argument("-p", "--prompt", default=None, help="Run a single non-interactive prompt")
+    sp_pi.add_argument("--workspace", default=".", help="Target workspace directory")
+    sp_pi.add_argument("--state-dir", dest="pi_state_dir", default=None, help="Isolated PiMini state directory")
+    sp_pi.add_argument("--model", default="local", help="Model ID")
+    sp_pi.add_argument("--model-path", default="", help="Local GGUF path for lazily managed llama-server")
+    sp_pi.add_argument("--base-url", default="", help="Existing OpenAI-compatible server URL (skips spawning llama-server)")
+    sp_pi.add_argument("--api-key", default="", help="Optional API key")
+    sp_pi.add_argument("--llama-bin", default="llama-server", help="Path to llama-server binary")
+    sp_pi.add_argument("--port", type=int, default=18088)
+    sp_pi.add_argument("--ctx-size", type=int, default=32768)
+    sp_pi.add_argument("--idle-ttl", type=float, default=120.0)
+    sp_pi.add_argument("--lora", default=None)
+    sp_pi.add_argument("--slot-save-path", default=None)
+    sp_pi.add_argument("--sandbox", default="seatbelt" if sys.platform == "darwin" else "none_isolated_dir")
+    sp_pi.add_argument("--approval-mode", default="auto", choices=("auto", "queue"))
+    sp_pi.add_argument("--enable-memory", action="store_true")
+    sp_pi.add_argument("--mode", default="text", choices=("text", "json"))
+    sp_pi.add_argument("--thinking", default="", help="Optional pi thinking level (off, minimal, low, medium, high)")
+    sp_pi.add_argument("--timeout", type=float, default=120.0)
+    sp_pi.add_argument("--pi-cli", default="", help="Override isolated pi dist/cli.js path")
+    sp_pi.add_argument("--json", action="store_true", help="Emit PiRunResult JSON envelope")
+    sp_pi.set_defaults(func=_cmd_pi)
 
     return p
 

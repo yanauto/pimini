@@ -1,0 +1,9 @@
+tx_day,group_name,vendor_name,cost_usd,pay_channel,detail_note
+2026-01-11,equipment,Loop Paper Goods,82.0,card,lab notebooks
+2026-01-24,cloud,Midwest Cloud Vault,55.0,card,compute seat
+2026-02-06,transit,Lakefront Rail Card,96.0,debit,monthly rail
+2026-02-19,equipment,Wicker Tools,134.5,card,sensor mounts
+2026-03-08,cloud,Midwest Cloud Vault,55.0,card,compute seat
+2026-03-21,meals,Dearborn Espresso,28.5,card,partner coffee
+2026-03-30,equipment,River North Copy,91.0,card,chart prints
+2026-03-31,meals,Hyde Park Laundry,37.0,debit,coat cleaning

@@ -1,0 +1,5 @@
+# Evanston Grocer — Chicago Transit Pass Notice [2025-11-26]
+
+Maintainer: Marcus Vance (Chicago)
+Filing Code: HTEST-R154 | Recorded Value: $166.40
+Summary: Legacy reference snapshot preserved in desk archive.

@@ -1,0 +1,4 @@
+Host htest-studio-box
+    HostName 10.60.1.12
+    Port 2250
+    User htest-user

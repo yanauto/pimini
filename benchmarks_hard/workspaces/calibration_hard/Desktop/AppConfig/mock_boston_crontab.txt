@@ -1,0 +1,2 @@
+# Local workstation scheduled tasks (Elena Novak)
+0 3 * * * /usr/local/bin/hcal-snapshot --quiet
