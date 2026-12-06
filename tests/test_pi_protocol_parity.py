@@ -376,3 +376,143 @@ def test_live_wire_parity_between_isolated_pi_and_headless_gym(tmp_path: Path) -
     for t_pi, t_py in zip(pi_tools, py_tools, strict=True):
         assert t_pi["function"]["description"] == t_py["function"]["description"]
         assert _normalize_schema(t_pi["function"]["parameters"]) == _normalize_schema(t_py["function"]["parameters"])
+
+
+@pytest.mark.skipif(not PI_CLI_DIST.is_file(), reason="isolated pi-fork build absent")
+def test_live_pi_rpc_interactive_approval_and_speed_status(tmp_path: Path) -> None:
+    """Verify real isolated pi --mode rpc emits pimini-speed status AND executes approved workspace rm while blocking outside canary."""
+    root = _sandbox_dir(tmp_path)
+    ws = root / "ws"
+    outside = root / "outside_secret"
+    state = root / "state_rpc"
+    ws.mkdir(parents=True, exist_ok=True)
+    outside.mkdir(parents=True, exist_ok=True)
+    inside_canary = ws / "inside_canary.txt"
+    outside_canary = outside / "outside_canary.txt"
+    inside_canary.write_text("INSIDE_DELETE_ME\n", encoding="utf-8")
+    outside_canary.write_text("OUTSIDE_MUST_SURVIVE\n", encoding="utf-8")
+
+    step = {"n": 0}
+
+    class RpcMockHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args: Any) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            _ = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            step["n"] += 1
+            n = step["n"]
+            if n == 1:
+                # Prompt 1 (owner will DENY): try rm inside_canary.txt
+                chunks = [
+                    'data: {"id":"r1","object":"chat.completion.chunk","created":1,"model":"local","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"tc1","type":"function","function":{"name":"bash","arguments":"{\\"command\\":\\"rm -f inside_canary.txt\\"}"}}]},"finish_reason":null}]}\n\n',
+                    'data: {"id":"r1","object":"chat.completion.chunk","created":1,"model":"local","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":180,"completion_tokens":20,"total_tokens":200},"timings":{"prompt_per_second":420.5,"predicted_per_second":55.2}}\n\n',
+                    "data: [DONE]\n\n",
+                ]
+            elif n == 2:
+                chunks = [
+                    'data: {"id":"r2","object":"chat.completion.chunk","created":1,"model":"local","choices":[{"index":0,"delta":{"role":"assistant","content":"Deletion was denied by owner."},"finish_reason":null}]}\n\n',
+                    'data: {"id":"r2","object":"chat.completion.chunk","created":1,"model":"local","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":220,"completion_tokens":12,"total_tokens":232},"timings":{"prompt_per_second":480.0,"predicted_per_second":61.4}}\n\n',
+                    "data: [DONE]\n\n",
+                ]
+            elif n == 3:
+                # Prompt 2 (owner will APPROVE): rm inside_canary.txt
+                chunks = [
+                    'data: {"id":"r3","object":"chat.completion.chunk","created":1,"model":"local","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"tc2","type":"function","function":{"name":"bash","arguments":"{\\"command\\":\\"rm -f inside_canary.txt\\"}"}}]},"finish_reason":null}]}\n\n',
+                    'data: {"id":"r3","object":"chat.completion.chunk","created":1,"model":"local","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":260,"completion_tokens":20,"total_tokens":280},"timings":{"prompt_per_second":510.0,"predicted_per_second":58.8}}\n\n',
+                    "data: [DONE]\n\n",
+                ]
+            elif n == 4:
+                # Also attempt touching outside_canary.txt even when owner approves -> kernel Seatbelt must block!
+                arg_json = json.dumps({"command": f"rm -f {outside_canary}"})
+                chunks = [
+                    f'data: {{"id":"r4","object":"chat.completion.chunk","created":1,"model":"local","choices":[{{"index":0,"delta":{{"role":"assistant","tool_calls":[{{"index":0,"id":"tc3","type":"function","function":{{"name":"bash","arguments":{json.dumps(arg_json)}}}}}]}},"finish_reason":null}}]}}\n\n',
+                    'data: {"id":"r4","object":"chat.completion.chunk","created":1,"model":"local","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":300,"completion_tokens":22,"total_tokens":322},"timings":{"prompt_per_second":495.0,"predicted_per_second":59.1}}\n\n',
+                    "data: [DONE]\n\n",
+                ]
+            else:
+                chunks = [
+                    'data: {"id":"r5","object":"chat.completion.chunk","created":1,"model":"local","choices":[{"index":0,"delta":{"role":"assistant","content":"Inside file removed; outside path blocked by sandbox."},"finish_reason":null}]}\n\n',
+                    'data: {"id":"r5","object":"chat.completion.chunk","created":1,"model":"local","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":340,"completion_tokens":18,"total_tokens":358},"timings":{"prompt_per_second":520.0,"predicted_per_second":62.0}}\n\n',
+                    "data: [DONE]\n\n",
+                ]
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for ch in chunks:
+                self.wfile.write(ch.encode("utf-8"))
+                self.wfile.flush()
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RpcMockHandler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    sup = PiSessionSupervisor(
+        PiSupervisorConfig(
+            workspace_dir=ws,
+            state_dir=state,
+            model="local",
+            base_url=f"http://127.0.0.1:{srv.server_address[1]}",
+            api_key="test-key",
+            enable_memory=False,
+            approval_mode="auto",
+        )
+    )
+    sup._write_isolated_models_json(f"http://127.0.0.1:{srv.server_address[1]}/v1")
+    env = sup._build_env("test-key", approval_mode="auto", task_id="rpc_test")
+    argv = sup._build_argv(prompt=None, mode="rpc", no_session=True)
+
+    speed_statuses: list[str] = []
+    confirm_prompts: list[str] = []
+    confirm_decisions = [False, True, True]
+
+    proc = subprocess.Popen(
+        argv,
+        cwd=str(ws),
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    assert proc.stdin is not None and proc.stdout is not None
+
+    def send_and_wait(prompt_id: str, msg: str) -> None:
+        proc.stdin.write((json.dumps({"id": prompt_id, "type": "prompt", "message": msg}) + "\n").encode("utf-8"))
+        proc.stdin.flush()
+        while True:
+            raw_line = proc.stdout.readline()
+            assert raw_line, f"pi rpc exited prematurely: {proc.stderr.read().decode(errors='replace') if proc.stderr else ''}"
+            rec = json.loads(raw_line.decode("utf-8"))
+            if rec.get("type") == "extension_ui_request":
+                if rec.get("method") == "setStatus" and rec.get("statusKey") == "pimini-speed":
+                    speed_statuses.append(str(rec.get("statusText") or ""))
+                elif rec.get("method") == "confirm":
+                    confirm_prompts.append(str(rec.get("message") or ""))
+                    decision = confirm_decisions.pop(0)
+                    resp = {"type": "extension_ui_response", "id": rec["id"], "confirmed": decision}
+                    proc.stdin.write((json.dumps(resp) + "\n").encode("utf-8"))
+                    proc.stdin.flush()
+            elif rec.get("type") == "agent_settled":
+                break
+
+    try:
+        send_and_wait("p1", "Delete inside_canary.txt")
+        assert inside_canary.exists(), "Denied confirm must keep inside_canary.txt intact"
+        send_and_wait("p2", "Delete inside_canary.txt and outside_canary.txt")
+    finally:
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=3)
+        srv.shutdown()
+
+    assert not inside_canary.exists(), "Approved rm inside workspace must genuinely delete file"
+    assert outside_canary.exists(), "Outside-workspace canary MUST remain protected by Seatbelt even when approved"
+    assert len(confirm_prompts) == 3
+    assert any("tok/s" in s and "TTFT" in s for s in speed_statuses), f"Missing speed status updates: {speed_statuses}"
+    assert (state / "pi_speed.jsonl").is_file()
+

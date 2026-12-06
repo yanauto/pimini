@@ -17,6 +17,11 @@ export interface RiskAssessment {
 	reason: string;
 }
 
+export interface ApprovedCapabilities {
+	allowWorkspaceWrite: boolean;
+	allowNetwork: boolean;
+}
+
 export interface ApprovalRecord {
 	approval_id: string;
 	task_id: string;
@@ -702,6 +707,34 @@ export function classifyBashCommand(command: string, workspaceDir: string): Risk
 	};
 }
 
+const NETWORK_EXPR_RE =
+	/(?:https?:\/\/|\b(?:curl|wget|nc|ncat|netcat|socat|ssh|scp|sftp|rsync|dig|nslookup|ping|socket\.|urllib\.|http\.client|requests\.|smtplib|fetch\())/i;
+
+export function assessApprovedCapabilities(command: string, risk: RiskAssessment): ApprovedCapabilities {
+	if (risk.allowed) {
+		return { allowWorkspaceWrite: false, allowNetwork: false };
+	}
+	let needsNetwork = risk.riskCategory === "external_network_or_messaging" || NETWORK_EXPR_RE.test(command);
+	if (!needsNetwork) {
+		const { segments } = splitShellSegments(command);
+		if (segments) {
+			for (const seg of segments) {
+				const toks = shlexSplit(seg);
+				if (!toks || toks.length === 0) continue;
+				const head = basename(toks[0]);
+				if (NETWORK_BINS.has(head)) {
+					needsNetwork = true;
+					break;
+				}
+			}
+		}
+	}
+	return {
+		allowWorkspaceWrite: true,
+		allowNetwork: needsNetwork,
+	};
+}
+
 function sha256Hex(data: string | Buffer): string {
 	return createHash("sha256").update(data).digest("hex");
 }
@@ -868,6 +901,7 @@ export class ApprovalQueue {
 		summary: string;
 		payload: Record<string, unknown>;
 		unifiedDiff?: string;
+		status?: string;
 	}): ApprovalRecord {
 		const approvalId = `apr_${randomBytes(6).toString("hex")}`;
 		const unifiedDiff = params.unifiedDiff ?? "";
@@ -889,7 +923,7 @@ export class ApprovalQueue {
 			unified_diff: unifiedDiff,
 			plan_sha256: planSha,
 			idempotency_key: idempotencyKey,
-			status: "PENDING_APPROVAL",
+			status: params.status ?? "PENDING_APPROVAL",
 			created_at_cst: isoCst(),
 		};
 		const record: ApprovalRecord = {
@@ -898,6 +932,21 @@ export class ApprovalQueue {
 		};
 		appendFileSync(this.ledgerPath, `${JSON.stringify(record)}\n`, "utf8");
 		return record;
+	}
+
+	recordInteractiveDecision(params: {
+		taskId: string;
+		actionType: string;
+		riskCategory: string;
+		summary: string;
+		payload: Record<string, unknown>;
+		unifiedDiff?: string;
+		approved: boolean;
+	}): ApprovalRecord {
+		return this.createPending({
+			...params,
+			status: params.approved ? "APPROVED_INTERACTIVE" : "DENIED_INTERACTIVE",
+		});
 	}
 
 	verify(record: ApprovalRecord): boolean {

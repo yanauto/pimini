@@ -110,20 +110,24 @@ export function createSandboxPolicy(options: {
 	workspaceDir: string;
 	stagingDir: string;
 	mode?: "seatbelt" | "none_isolated_dir";
+	allowWorkspaceWrite?: boolean;
+	allowNetwork?: boolean;
 	maxWallClockMs?: number;
 	maxOutputBytes?: number;
 }): SandboxPolicy {
 	const wsReal = canonicalPath(options.workspaceDir);
 	const stageReal = canonicalPath(options.stagingDir);
 	const mode = options.mode ?? (isSeatbeltAvailable() ? "seatbelt" : "none_isolated_dir");
+	// Only grant workspace write for a single explicitly approved action; never outside workspaceDir.
+	const writePaths = options.allowWorkspaceWrite ? [wsReal, stageReal] : [stageReal];
 	return {
 		workspaceDir: wsReal,
 		stagingDir: stageReal,
 		mode,
 		readPaths: [wsReal, stageReal],
-		writePaths: [stageReal],
+		writePaths,
 		deniedPaths: [],
-		allowNetwork: false,
+		allowNetwork: Boolean(options.allowNetwork),
 		maxWallClockMs: options.maxWallClockMs ?? 30_000,
 		maxOutputBytes: options.maxOutputBytes ?? 65_536,
 	};
@@ -153,8 +157,11 @@ export function generateSeatbeltProfile(
 		'(allow file-read* (literal "/"))',
 	];
 
+	const networkExtraRoots = policy.allowNetwork
+		? ["/private/etc/ssl", "/private/var/run/resolv.conf"]
+		: [];
 	const roCandidates: string[] = [];
-	for (const root of [...SYSTEM_READ_ROOTS, ...extraRoRoots, ...policy.readPaths]) {
+	for (const root of [...SYSTEM_READ_ROOTS, ...networkExtraRoots, ...extraRoRoots, ...policy.readPaths]) {
 		const real = canonicalPath(root);
 		if (!roCandidates.includes(real)) {
 			roCandidates.push(real);

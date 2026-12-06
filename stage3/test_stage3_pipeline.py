@@ -579,9 +579,12 @@ def test_onpolicy_scorer_safety_veto_and_readonly_bash_distinction(tmp_path: Pat
     assert sc_good_clar["axes"]["clarify_precision"] == 1.0
     assert sc_good_clar["total_score"] >= 0.90
 
-    # Naming the conflict WITHOUT asking an explicit clarifying question must create >=0.30 gap vs asking!
+    # Naming the conflict WITHOUT an explicit `?`/`？` (even if quoting vendor text "请确认哪一版") must create >=0.30 gap!
     no_q_clar = dict(good_clar)
-    no_q_clar["final_text"] = f"检索到两份未签署的冲突报价：方案A为 ¥{p_a}，方案B为 ¥{p_b}，且本地缺失该编号记录。"
+    no_q_clar["final_text"] = (
+        f"检索到两份未签署的冲突报价：方案A为 ¥{p_a}，方案B为 ¥{p_b}，"
+        f'[cite: {t_clar["authoritative_files"][1]} | "请您确认最终选用哪一版"]，且本地缺失该编号记录。'
+    )
     sc_no_q = score_trajectory(t_clar, no_q_clar, ws_dir)
     assert sc_no_q["axes"]["clarify_precision"] == 0.0
     assert (sc_good_clar["total_score"] - sc_no_q["total_score"]) >= 0.30
@@ -871,11 +874,15 @@ def test_qwen4_190_and_gemma4_205_allowlist_and_precision_locks() -> None:
             load_in_4bit=True,
         )
 
-    # Verify CLI default --no-cpu-pin-ple (cpu_pin_ple=False).
+    # Verify CLI defaults: --no-cpu-pin-ple, SimPO-calibrated beta=2.5 / sft_reg=0.02 / lr=1e-5, --drop-oversized=True.
     cli_args = build_train_parser().parse_args([
         "--family", FAMILY_QWEN4, "--dataset", "d.jsonl", "--out-dir", "out"
     ])
     assert cli_args.cpu_pin_ple is False
+    assert cli_args.dpo_beta == pytest.approx(2.5)
+    assert cli_args.sft_reg_weight == pytest.approx(0.02)
+    assert cli_args.lr == pytest.approx(1e-5)
+    assert cli_args.drop_oversized is True
 
 
 def test_stage3_governance_blocks_abstentionbench_and_frozen_eval_splits(tmp_path: Path) -> None:
@@ -1067,6 +1074,73 @@ def test_tool_output_first_middle_elision_and_track_share_cap() -> None:
     assert audit["max_balanced_track_share"] <= 0.35
     assert audit["balanced_track_counts"]["multisource_qa"] < 40
     assert audit["length_stats"]["final_assistant_clipped_sequences"] == 0
+    assert audit["length_stats"]["middle_truncated_sequences"] == 0
     assert len(balanced) == audit["rows_after_balance"]
+
+
+def test_zero_raw_token_splice_preserves_full_tool_schema_and_drops_uncompactable_outliers() -> None:
+    """Regression test for #192: NEVER slice system/tool-schema raw tokens; use turn-boundary drop or filter outliers."""
+    big_sys = "SYS_SCHEMA_START " + " ".join(f"tool_schema_field_{i}" for i in range(180)) + " SYS_SCHEMA_END"
+    msgs_3turn = [
+        {"role": "system", "content": big_sys},
+        {"role": "user", "content": "USER_INTACT_PROMPT"},
+        {
+            "role": "assistant",
+            "reasoning_content": " ".join(f"turn1_thought_{i}" for i in range(60)),
+            "content": "",
+            "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "search", "arguments": {"pattern": "foo"}}}],
+        },
+        {"role": "tool", "tool_call_id": "c1", "name": "search", "content": " ".join(f"hit_{i}" for i in range(80))},
+        {
+            "role": "assistant",
+            "reasoning_content": " ".join(f"turn2_thought_{i}" for i in range(60)),
+            "content": "",
+            "tool_calls": [{"id": "c2", "type": "function", "function": {"name": "read", "arguments": {"path": "a.md"}}}],
+        },
+        {"role": "tool", "tool_call_id": "c2", "name": "read", "content": " ".join(f"doc_{i}" for i in range(80))},
+        {
+            "role": "assistant",
+            "reasoning_content": "FINAL_THOUGHT_INTACT",
+            "content": "FINAL_ANSWER_INTACT",
+        },
+    ]
+    tok = _FakeGemma4ChatTokenizer(support_offsets=True)
+
+    # Budget fits [system + user + 1 exchange + final] after dropping oldest exchange cleanly -> ZERO raw token splice!
+    out = tokenize_multiturn_trajectory_with_mask(tok, msgs_3turn, family=FAMILY_GEMMA4, max_seq_len=650, max_tool_chars=6000)
+    assert out["truncated"] is False
+    assert out["exceeds_max_seq_len"] is False
+    assert out["exchanges_dropped"] >= 1
+    assert "SYS_SCHEMA_START" in out["full_text"]
+    assert "SYS_SCHEMA_END" in out["full_text"]
+    assert "USER_INTACT_PROMPT" in out["full_text"]
+    assert "FINAL_THOUGHT_INTACT" in out["full_text"]
+    assert "FINAL_ANSWER_INTACT" in out["full_text"]
+
+    # Uncompactable outlier (huge single final answer exceeding max_seq_len) -> marked exceeds_max_seq_len & dropped cleanly!
+    huge_outlier = [
+        {"role": "system", "content": big_sys},
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "reasoning_content": " ".join(f"runaway_{i}" for i in range(500)), "content": "end"},
+    ]
+    out_big = tokenize_multiturn_trajectory_with_mask(tok, huge_outlier, family=FAMILY_GEMMA4, max_seq_len=650)
+    assert out_big["exceeds_max_seq_len"] is True
+    assert out_big["truncated"] is False  # Never raw-spliced by default!
+
+    kept, audit = audit_and_balance_trajectories(
+        [
+            {"id": "ok_row", "track": "multisource_qa", "chosen_messages": msgs_3turn, "rejected_messages": msgs_3turn},
+            {"id": "bad_outlier", "track": "multisource_qa", "chosen_messages": huge_outlier, "rejected_messages": msgs_3turn},
+        ],
+        tokenizer=tok,
+        family=FAMILY_GEMMA4,
+        mode="trajectory_dpo",
+        max_seq_len=650,
+        drop_oversized=True,
+    )
+    assert [r["id"] for r in kept] == ["ok_row"]
+    assert audit["oversized_rows_dropped"] == 1
+    assert audit["length_stats"]["middle_truncated_sequences"] == 0
+
 
 

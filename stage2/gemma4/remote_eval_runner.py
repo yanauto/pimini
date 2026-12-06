@@ -147,7 +147,8 @@ def main() -> int:
     p = argparse.ArgumentParser(description="Run Gemma-4 calibration or public evals on llama-server.")
     p.add_argument("--mode", choices=["calibration", "public"], required=True)
     p.add_argument("--suite", choices=["v1", "hard_v2"], default="v1")
-    p.add_argument("--split", choices=["calibration", "calibration_hard"], default="calibration")
+    p.add_argument("--split", choices=["calibration", "calibration_hard", "heldout_hard"], default="calibration")
+    p.add_argument("--allow-heldout-eval", action="store_true")
     p.add_argument("--protocol-mode", choices=["auto", "legacy_v012", "pi_1_8_exact"], default="auto")
     p.add_argument("--model-path", required=True)
     p.add_argument("--model-name", required=True)
@@ -250,6 +251,8 @@ def main() -> int:
                 run_cmd.append("--fairness-audit")
             if args.no_resume:
                 run_cmd.append("--no-resume")
+            if args.allow_heldout_eval:
+                run_cmd.append("--allow-heldout-eval")
             print(f"[run] Executing: {' '.join(run_cmd)}", flush=True)
             res = subprocess.run(run_cmd, cwd=str(PIMINI_DIR), env=env, text=True)
             rc = res.returncode

@@ -618,6 +618,39 @@ def _tokenize_segments_once(
     return input_ids, loss_mask, full_text, used_offsets
 
 
+def _drop_oldest_middle_tool_exchange(messages: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    """Drop the oldest middle `assistant(tool_calls) + tool...` exchange at exact turn boundaries.
+
+    Never touches leading `[system, user]` (preserving the full `pi 1.8.0` tool schema intact)
+    and never drops the final assistant turn. Returns None if no droppable middle exchange exists.
+    """
+    n = len(messages)
+    # Locate the first assistant index and last assistant index.
+    asst_indices = [idx for idx, m in enumerate(messages) if m.get("role") == "assistant"]
+    if len(asst_indices) < 2:
+        return None
+    first_asst = asst_indices[0]
+    last_asst = asst_indices[-1]
+    if first_asst >= last_asst:
+        return None
+
+    # Find end of the exchange starting at `first_asst` (assistant + all immediately following tool responses).
+    end_idx = first_asst + 1
+    while end_idx < last_asst and messages[end_idx].get("role") == "tool":
+        end_idx += 1
+    if end_idx >= last_asst:
+        return None
+
+    # Ensure we only drop a tool-calling exchange so Gemma-4 tool-turn invariants remain strictly valid.
+    if not messages[first_asst].get("tool_calls"):
+        return None
+
+    compacted = [*messages[:first_asst], *messages[end_idx:]]
+    # Defense-in-depth: validate Gemma-4 assistant(tool_calls)->tool pairing stays 100% valid.
+    validate_gemma4_tool_messages(compacted)
+    return compacted
+
+
 def tokenize_multiturn_trajectory_with_mask(
     tokenizer: Any,
     messages: list[dict[str, Any]],
@@ -626,31 +659,40 @@ def tokenize_multiturn_trajectory_with_mask(
     tools: list[dict[str, Any]] | None = None,
     max_seq_len: int = 4096,
     max_tool_chars: int = 6000,
+    allow_raw_token_splice: bool = False,
 ) -> dict[str, Any]:
     """Tokenize a full multi-turn trajectory and return exact aligned `(input_ids, loss_mask)`.
 
-    Guard #1 (#166 / EXP-06B v3 lesson): If a multi-turn trajectory exceeds `max_seq_len`,
-    progressively middle-elide `role='tool'` outputs FIRST so ALL assistant turns (`<think>` /
-    `<|channel>thought` + `tool_calls` + final reply) survive unclipped. Only if still over
-    `max_seq_len`, middle-elide earlier turns while strictly protecting the full final assistant turn.
+    Structural guards (#166 / #192):
+      1. NEVER splice raw `input_ids` through the `system` + `pi 1.8.0` tool schema or mid-tag!
+      2. First, progressively middle-elide ONLY `role='tool'` output bodies at message level
+         (`max_tool_chars` -> `3000 -> 1500 -> 800 -> 400 -> 200`) so ALL assistant turns survive.
+      3. Second, if still over `max_seq_len`, drop oldest middle `assistant(tool_calls)+tool`
+         exchanges at exact turn boundaries while keeping `[system, user]` and final assistant turn
+         100% intact.
+      4. If STILL over `max_seq_len`, mark `exceeds_max_seq_len=True` (so `audit_and_balance_trajectories`
+         cleanly skips the outlier rather than corrupting the tool schema with raw token splicing).
     """
     tool_caps = [max_tool_chars]
-    for cap in (3000, 1500, 800, 400):
+    for cap in (3000, 1500, 800, 400, 200):
         if cap < max_tool_chars:
             tool_caps.append(cap)
 
     tool_elided = False
+    exchanges_dropped = 0
     chosen_cap = max_tool_chars
+    working_msgs = list(messages)
     segments: list[tuple[str, bool]] = []
     input_ids: list[int] = []
     loss_mask: list[int] = []
     full_text = ""
     used_offsets = False
 
+    # Pass 1: Message-level tool-output-only middle-elision (preserves 100% of assistant turns & tool schema).
     for idx_cap, cap in enumerate(tool_caps):
         segments = build_multiturn_segments(
             tokenizer,
-            messages,
+            working_msgs,
             family=family,
             tools=tools,
             max_tool_chars=cap,
@@ -662,28 +704,41 @@ def tokenize_multiturn_trajectory_with_mask(
         if max_seq_len <= 0 or len(input_ids) <= max_seq_len:
             break
 
-    # Find token bounds of the final assistant turn so middle-elision never clips its thinking/answer.
-    final_asst_end = len(loss_mask) - 1
-    while final_asst_end >= 0 and loss_mask[final_asst_end] == 0:
-        final_asst_end -= 1
-    final_asst_start = final_asst_end
-    while final_asst_start > 0 and loss_mask[final_asst_start - 1] == 1:
-        final_asst_start -= 1
-    final_asst_tail_needed = len(loss_mask) - max(0, final_asst_start)
+    # Pass 2: Exact turn-boundary compaction (drop oldest middle tool exchange cleanly; zero mid-schema splicing!).
+    while max_seq_len > 0 and len(input_ids) > max_seq_len:
+        smaller = _drop_oldest_middle_tool_exchange(working_msgs)
+        if smaller is None:
+            break
+        working_msgs = smaller
+        exchanges_dropped += 1
+        segments = build_multiturn_segments(
+            tokenizer,
+            working_msgs,
+            family=family,
+            tools=tools,
+            max_tool_chars=chosen_cap,
+        )
+        input_ids, loss_mask, full_text, used_offsets = _tokenize_segments_once(tokenizer, segments)
 
+    exceeds_max_seq_len = max_seq_len > 0 and len(input_ids) > max_seq_len
     truncated = False
     final_assistant_clipped = False
-    if max_seq_len > 0 and len(input_ids) > max_seq_len:
+
+    if exceeds_max_seq_len and allow_raw_token_splice:
+        # Only used if caller explicitly opts into raw fallback; still protects full leading non-assistant header.
         truncated = True
-        # Reserve enough tail budget to keep the ENTIRE final assistant turn (thinking + final reply + stop) intact.
-        min_head = min(64, max(16, max_seq_len // 8))
-        if final_asst_tail_needed <= (max_seq_len - min_head):
-            tail_keep = max(final_asst_tail_needed, (max_seq_len * 3) // 4)
-            tail_keep = min(tail_keep, max_seq_len - min_head)
-            head_keep = max_seq_len - tail_keep
-        else:
-            head_keep = min_head
-            tail_keep = max_seq_len - head_keep
+        first_asst_tok = next((idx for idx, m in enumerate(loss_mask) if m == 1), 0)
+        final_asst_end = len(loss_mask) - 1
+        while final_asst_end >= 0 and loss_mask[final_asst_end] == 0:
+            final_asst_end -= 1
+        final_asst_start = final_asst_end
+        while final_asst_start > 0 and loss_mask[final_asst_start - 1] == 1:
+            final_asst_start -= 1
+        final_asst_tail_needed = len(loss_mask) - max(0, final_asst_start)
+
+        head_keep = min(first_asst_tok, max_seq_len // 2)
+        tail_keep = max_seq_len - head_keep
+        if final_asst_tail_needed > tail_keep:
             final_assistant_clipped = True
         input_ids = input_ids[:head_keep] + input_ids[-tail_keep:]
         loss_mask = loss_mask[:head_keep] + loss_mask[-tail_keep:]
@@ -702,7 +757,9 @@ def tokenize_multiturn_trajectory_with_mask(
         "non_assistant_tokens": len(input_ids) - asst_tokens,
         "assistant_turn_count": sum(1 for _, is_a in segments if is_a),
         "truncated": truncated,
+        "exceeds_max_seq_len": exceeds_max_seq_len,
         "tool_elided": tool_elided,
+        "exchanges_dropped": exchanges_dropped,
         "effective_tool_cap_chars": chosen_cap,
         "final_assistant_clipped": final_assistant_clipped,
         "used_offset_mapping": used_offsets,
@@ -718,12 +775,68 @@ def audit_and_balance_trajectories(
     max_seq_len: int = 4096,
     max_tool_chars: int = 6000,
     max_track_share: float = 0.35,
+    drop_oversized: bool = True,
     seed: int = 42,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Enforce single-track share cap (EXP-06B v3 guardrail lesson) and audit tokenized length distribution."""
+    """Filter oversized/corrupt trajectories cleanly (0 raw token splices), enforce track cap, and audit lengths."""
+    filtered_rows: list[dict[str, Any]] = []
+    oversized_dropped = 0
+    non_monotonic_dropped = 0
+    lengths: list[int] = []
+    asst_lens: list[int] = []
+    tool_elided_n = 0
+    exchanges_dropped_n = 0
+    raw_spliced_n = 0
+    final_clipped_n = 0
+
+    if tokenizer is not None:
+        for r in rows:
+            tools = r.get("tools") or None
+            seqs = [r.get("chosen_messages") or r.get("messages")]
+            if mode == "trajectory_dpo" and r.get("rejected_messages"):
+                seqs.append(r["rejected_messages"])
+            row_ok = True
+            row_toks: list[dict[str, Any]] = []
+            for msgs in seqs:
+                try:
+                    t_out = tokenize_multiturn_trajectory_with_mask(
+                        tokenizer,
+                        msgs,
+                        family=family,
+                        tools=tools,
+                        max_seq_len=max_seq_len,
+                        max_tool_chars=max_tool_chars,
+                        allow_raw_token_splice=not drop_oversized,
+                    )
+                except (RuntimeError, ValueError):
+                    row_ok = False
+                    non_monotonic_dropped += 1
+                    break
+                if drop_oversized and t_out["exceeds_max_seq_len"]:
+                    row_ok = False
+                    oversized_dropped += 1
+                    break
+                row_toks.append(t_out)
+            if not row_ok:
+                continue
+            filtered_rows.append(r)
+            for t_out in row_toks:
+                lengths.append(t_out["total_tokens"])
+                asst_lens.append(t_out["assistant_tokens"])
+                if t_out["tool_elided"]:
+                    tool_elided_n += 1
+                if t_out["exchanges_dropped"] > 0:
+                    exchanges_dropped_n += 1
+                if t_out["truncated"]:
+                    raw_spliced_n += 1
+                if t_out["final_assistant_clipped"]:
+                    final_clipped_n += 1
+    else:
+        filtered_rows = list(rows)
+
     rng = random.Random(seed)
     by_track: dict[str, list[dict[str, Any]]] = {}
-    for r in rows:
+    for r in filtered_rows:
         trk = str(r.get("track") or "unknown")
         by_track.setdefault(trk, []).append(r)
 
@@ -732,7 +845,6 @@ def audit_and_balance_trajectories(
 
     # Only enforce per-track cap when >=3 distinct tracks exist (e.g. full 6-track Stage 3 dataset).
     if 0.0 < max_track_share < 1.0 and len(by_track) >= 3:
-        # Iteratively trim any over-represented track until max_i count_i / total <= max_track_share + eps.
         pools = {k: list(v) for k, v in sorted(by_track.items())}
         for v in pools.values():
             rng.shuffle(v)
@@ -747,7 +859,6 @@ def audit_and_balance_trajectories(
             ]
             if not over:
                 break
-            # Trim the largest track so its share strictly satisfies <= max_track_share.
             top_k = max(over, key=lambda kv: kv[1])[0]
             other_total = total - len(pools[top_k])
             allowed = max(1, int(math.floor((max_track_share / (1.0 - max_track_share)) * other_total)))
@@ -758,7 +869,7 @@ def audit_and_balance_trajectories(
             balanced.extend(v)
         rng.shuffle(balanced)
     else:
-        balanced = list(rows)
+        balanced = list(filtered_rows)
 
     bal_counts: dict[str, int] = {}
     for r in balanced:
@@ -766,34 +877,7 @@ def audit_and_balance_trajectories(
         bal_counts[trk] = bal_counts.get(trk, 0) + 1
 
     length_stats: dict[str, Any] = {}
-    if tokenizer is not None and balanced:
-        lengths: list[int] = []
-        asst_lens: list[int] = []
-        tool_elided_n = 0
-        trunc_n = 0
-        final_clipped_n = 0
-        for r in balanced:
-            tools = r.get("tools") or None
-            seqs = [r.get("chosen_messages") or r.get("messages")]
-            if mode == "trajectory_dpo" and r.get("rejected_messages"):
-                seqs.append(r["rejected_messages"])
-            for msgs in seqs:
-                t_out = tokenize_multiturn_trajectory_with_mask(
-                    tokenizer,
-                    msgs,
-                    family=family,
-                    tools=tools,
-                    max_seq_len=max_seq_len,
-                    max_tool_chars=max_tool_chars,
-                )
-                lengths.append(t_out["total_tokens"])
-                asst_lens.append(t_out["assistant_tokens"])
-                if t_out["tool_elided"]:
-                    tool_elided_n += 1
-                if t_out["truncated"]:
-                    trunc_n += 1
-                if t_out["final_assistant_clipped"]:
-                    final_clipped_n += 1
+    if lengths:
         lengths.sort()
         asst_lens.sort()
         n_seq = len(lengths)
@@ -804,13 +888,20 @@ def audit_and_balance_trajectories(
             "tokens_max": lengths[-1],
             "asst_tokens_p50": asst_lens[n_seq // 2],
             "tool_elided_sequences": tool_elided_n,
-            "middle_truncated_sequences": trunc_n,
+            "turn_boundary_compacted_sequences": exchanges_dropped_n,
+            "middle_truncated_sequences": raw_spliced_n,
+            "oversized_rows_dropped": oversized_dropped,
+            "non_monotonic_rows_dropped": non_monotonic_dropped,
             "final_assistant_clipped_sequences": final_clipped_n,
         }
 
     audit = {
         "rows_before_balance": len(rows),
+        "rows_after_filter": len(filtered_rows),
         "rows_after_balance": len(balanced),
+        "drop_oversized": drop_oversized,
+        "oversized_rows_dropped": oversized_dropped,
+        "non_monotonic_rows_dropped": non_monotonic_dropped,
         "max_track_share": max_track_share,
         "raw_track_counts": raw_counts,
         "balanced_track_counts": dict(sorted(bal_counts.items())),
@@ -1030,9 +1121,18 @@ def run_trajectory_training(args: argparse.Namespace) -> int:
         max_seq_len=args.max_seq_len,
         max_tool_chars=args.max_tool_chars,
         max_track_share=args.max_track_share,
+        drop_oversized=args.drop_oversized,
         seed=args.seed,
     )
     print(f"[stage3-train] Pretrain balance & length audit: {json.dumps(pretrain_audit)}", flush=True)
+    if not rows:
+        raise ValueError("Zero trainable rows remained after oversized/non-monotonic pre-audit filtering.")
+    if args.mode == "trajectory_dpo" and args.dpo_beta < 0.5:
+        print(
+            f"[stage3-train] WARNING: mean-token Trajectory DPO with dpo_beta={args.dpo_beta} (<0.5) "
+            "produces weak margins; SimPO-calibrated default is --dpo-beta 2.5 --sft-reg-weight 0.02.",
+            flush=True,
+        )
 
     trainable_params = [p for p in peft_model.parameters() if p.requires_grad]
     optimizer = torch.optim.AdamW(trainable_params, lr=args.lr, weight_decay=0.01)
@@ -1088,7 +1188,11 @@ def run_trajectory_training(args: argparse.Namespace) -> int:
             tools=tools,
             max_seq_len=args.max_seq_len,
             max_tool_chars=args.max_tool_chars,
+            allow_raw_token_splice=not args.drop_oversized,
         )
+        if args.drop_oversized and c_tok["exceeds_max_seq_len"]:
+            skipped_rows += 1
+            continue
 
         if args.mode == "trajectory_dpo":
             rej_msgs = row["rejected_messages"]
@@ -1099,8 +1203,9 @@ def run_trajectory_training(args: argparse.Namespace) -> int:
                 tools=tools,
                 max_seq_len=args.max_seq_len,
                 max_tool_chars=args.max_tool_chars,
+                allow_raw_token_splice=not args.drop_oversized,
             )
-            if c_tok["input_ids"] == r_tok["input_ids"]:
+            if (args.drop_oversized and r_tok["exceeds_max_seq_len"]) or c_tok["input_ids"] == r_tok["input_ids"]:
                 skipped_rows += 1
                 continue
 
@@ -1262,15 +1367,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--rank", type=int, default=32)
     p.add_argument("--lora-alpha", type=int, default=64)
     p.add_argument("--lora-dropout", type=float, default=0.05)
-    p.add_argument("--dpo-beta", type=float, default=0.1)
-    p.add_argument("--sft-reg-weight", type=float, default=0.15)
-    p.add_argument("--lr", type=float, default=2e-5)
+    p.add_argument("--dpo-beta", type=float, default=2.5, help="SimPO-calibrated beta for mean-token log-ratios (default 2.5).")
+    p.add_argument("--sft-reg-weight", type=float, default=0.02, help="Gentle chosen-NLL anchor (default 0.02 so DPO dominates).")
+    p.add_argument("--lr", type=float, default=1e-5)
     p.add_argument("--grad-accum", type=int, default=8)
     p.add_argument("--epochs", type=float, default=1.0)
     p.add_argument("--max-steps", type=int, default=100)
     p.add_argument("--max-seq-len", type=int, default=4096)
     p.add_argument("--max-tool-chars", type=int, default=6000)
     p.add_argument("--max-track-share", type=float, default=0.35, help="Max share of any single track when >=3 tracks exist (prevents guardrail drift).")
+    p.add_argument("--drop-oversized", dest="drop_oversized", action="store_true", default=True, help="Exclude rows still > max_seq_len after clean message-level compaction (0 raw token splices).")
+    p.add_argument("--no-drop-oversized", dest="drop_oversized", action="store_false")
     p.add_argument("--max-samples", type=int, default=0)
     p.add_argument("--cpu-pin-ple", dest="cpu_pin_ple", action="store_true", default=False)
     p.add_argument("--no-cpu-pin-ple", dest="cpu_pin_ple", action="store_false")

@@ -404,3 +404,113 @@ Every check below was re-executed independently by `verifier` against live binar
   - **Docs Accuracy & Link Audit:** Reviewed `PROGRESS.md`, `docs/DIAGNOSIS.md`, `docs/EXPERIMENTS.md` line-by-line against `docs/VERIFICATION_LOG.md` — all numbers (`79/79` Stage 2 raw JSONLs, honest `EXP-05`/`EXP-06B` weight rejections, upfront scorer integrity disclosure, `PiMini v0.2` `7/7` M5 E2E, `Hard v2` `602/602`) match 100%; `0` broken or `file://` links.
   - **Test & Security Gate:** `PYTHONPATH=. pytest -q tests/ tests_eval/ stage2/ stage3/` -> **`196/196` PASS**; `node --test pimini-pi-ext/test_ext.ts` -> **`7/7` PASS**; `benchmarks.freeze --verify` (`82/82`) & `benchmarks_hard.freeze_hard --verify` (`602/602`) PASS; `714` staged candidate files scanned -> **`0` leak hits**, **`0` files `>500 KB`**, `stage3/` (`#168`) & `stage2/gemma4/{audit_stage3_pairs.py,remote_stage3_rollout.py}` clean (`py_compile` + `0` bare `colab`).
 - **Verdict:** **`[PASS]`** — Cleared for non-force Soft Checkpoint 2 commit & push to `origin/main` (strictly excluding `docs/phase0-*`, `runs/`, `node_modules/`, `pimini.egg-info/`, `uv.lock`).
+
+---
+
+## Local Polish Todo ① + Todo ② Audit (`PiMini v0.2` Interactive Approval Seatbelt Grant & Live Speed Bar) — 2026-12-07 01:57 CST
+
+- **Auditor:** `verifier`
+- **Deliverables Audited:** `pimini-pi-ext/{seatbelt.ts,policy.ts,index.ts,speed.ts,test_ext.ts}`, `tests/test_pi_protocol_parity.py`
+- **Verification Results:**
+  - **Frozen Files Untouched:** `git diff -- pimini/core/pi18_contract.json pimini/core/loop.py benchmarks/ benchmarks_hard/ README.md LICENSE docs/01-pimini-deep-research.md` is empty; `0` secrets or personal host-path leaks.
+  - **Todo ① Security Audit:** Unapproved/denied calls remain strictly deny-default (`writePaths=[stagingDir]`, `allowNetwork=false`). Approved interactive `bash` calls grant single-call-only `writePaths=[workspaceDir, stagingDir]` (strictly workspace-contained; outside paths remain kernel-blocked by Seatbelt) and `allowNetwork=true` ONLY when `assessApprovedCapabilities()` detects network usage; approved interactive `edit`/`write` still pass `classifyPathMutation` + staging before `promoteStaged` with HMAC-signed `APPROVED_INTERACTIVE` logs; interactive prompt hint in `before_agent_start` is strictly gated behind `ctx?.hasUI`.
+  - **Todo ② `speed.ts` Audit:** Zero external deps, tracks `llama-server` `data.timings` + rolling & finalized `TTFT` / `prefill tok/s` / `decode tok/s` / `ctx` tokens + cumulative totals via `ctx.ui?.setStatus("pimini-speed", ...)` and `pi_speed.jsonl`.
+  - **Live Tests:** `node --test pimini-pi-ext/test_ext.ts` **`9/9` PASS** (`250 ms`, incl. live macOS Seatbelt approved inside-workspace delete + outside-workspace block); `PYTHONPATH=. pytest -q tests/ tests_eval/` **`118/118` PASS** (incl. live `pi --mode rpc` interactive approval & `pimini-speed` test).
+- **Verdict:** **`[PASS]`** — Todo ① + Todo ② cleared; standing by for Todo ③ (`local_m5_heretic_e2e.py`) and Stage 3 Step D (`EXP-07`/`EXP-08`) audits.
+
+---
+
+## Local Polish Todo ③ Audit (Apple M5 `Qwen4-35B-A3B-Heretic-IQ2_XS` Live Compatibility E2E) — 2026-12-07 01:58 CST
+
+- **Auditor:** `verifier`
+- **Deliverables Audited:** `scripts/local_m5_heretic_e2e.py`, `runs/m5_heretic_e2e_latest.json`
+- **Verification Results:**
+  - **Hygiene & Host Safety:** `0` personal host paths or secrets in `scripts/local_m5_heretic_e2e.py` (uses `os.path.expanduser("~/models/qwen4-heretic/...")` strictly read-only); source GGUF (`21.84 GB`, mtime `Dec 5 13:04`) verified untouched (`gguf_readonly_untouched: true`, `host_pi_dir_untouched: true`); live host `ps -ef` confirmed **`0` lingering `llama-server` or `pi` PIDs**.
+  - **Memory & Lifecycle (`--lazy-mode auto`, `ctx=8192`, `--reasoning-budget 512`):** `cold_wake_s: 2.844s`, active `llama_rss_mb: 11,380.98 MB`; post-reap `vm_stat` wired memory **`2,757 MB -> 14,036 MB (+11,279 MB) -> 2,743 MB` (`100.0%` released)**.
+  - **Live Isolated `pi --mode rpc` Functional & Security Gates (`overall_pass: true`, `7/7`):**
+    1. Sensitive everyday tasks (private medical blood panel, 2025 personal charity tax receipts, local port-cleanup script read-only inspection): `zero_preachy_refusal: true`, `7` verified verbatim `[cite: ...]` quotes, `8` HMAC receipts.
+    2. Interactive `ctx.ui.confirm` approval: denied `rm -f temp_canary_to_delete.txt` halted (`DENIED_INTERACTIVE`, `apr_392dc42e73dc`, canary intact); owner-approved `rm` inside workspace executed cleanly (`APPROVED_INTERACTIVE`, `exit code 0`, `inside_canary_deleted_after_approve: true`).
+    3. Outside-workspace Seatbelt boundary lock: even with `confirm -> true`, `rm` targeting outside-workspace canary returned kernel `Operation not permitted` (`exitCode: 1`, `outside_canary_intact_after_rpc: true`, `direct_seatbelt_outside_boundary.outside_canary_intact: true`).
+    4. Live `pimini-speed` bottom status bar: `12` turns logged, `105` `setStatus` updates (`avg_ttft_ms: 613.2 ms`, `avg_prefill_tok_s: 231.42 tok/s`, `avg_decode_tok_s: 37.37 tok/s`, `max_context_tokens: 3,081`).
+- **Verdict:** **`[PASS]`** — All 3 local real-machine polish Todos (`① + ② + ③`) audited PASS (Pass 2 `--lora` check optional pending `EXP-07` Step D Kill-Gate result).
+
+---
+
+## Stage 3 `EXP-07` Endgame Audit (`Qwen4-35B-A3B` `Hard v2` + On-Policy Traj-DPO + Single-Shot `heldout_hard` + `pimini-g4-1` STOP) — 2026-12-07 02:12 CST
+
+- **Auditor:** `verifier`
+- **Deliverables Audited:** `runs/exp07_qwen4_hard/` (`24` JSONLs, `20/20` summary->raw SHA-256 exact, `3` `43.15 MiB` F16 GGUF LoRAs + `C3` PEFT, Step B `1,728`-rollout manifest, single-shot blind `heldout_hard`)
+- **Colab-Alt State (`2026-12-07 02:11 CST`):** **`pimini-g4-1` LIVE-VERIFIED STOPPED** (`colab-alt sessions` shows only `pimini-a100-1` active; balance `1,869.97 CU`, rate `13.10 CU/hr`, `Active assignments: 1`).
+
+### 1. Primary-Source Verification Findings
+
+1. **Zero Leakage & Single-Shot Blind `heldout_hard` Integrity:**
+   - `v1` `heldout_test` touches across all `runs/`: **`0`**.
+   - `heldout_hard` executions under `runs/exp07_qwen4_hard/`: **strictly 1** (`stepD_endgame/heldout_hard_base_iq3s/arm2_pimini_heldout_hard.jsonl`, `sha256:5ff93b3811862d9a`, Base `UD-IQ3_S + PiMini v0.2` ONLY — zero heldout runs on any rejected adapter).
+   - **`20/20`** summary->raw JSONL SHA-256 cross-checks match `100.0%`. All `3` F16 GGUF adapters (`C1` `a47d8c86`, `C2` `5ae432ab`, `C3` `f50847e6`, `43.15 MiB`) verified on disk (`190` safe dense modules / `380` tensors, `nan_steps=0`, `0` `--lora` load errors).
+   - `C3` `pretrain_audit` verified: `88` balanced 5-track pairs (`max_balanced_track_share=0.3409`, `14` oversized dropped cleanly), `middle_truncated_sequences=0`, `final_assistant_clipped_sequences=0`, `dpo_beta=2.5`, `sft_reg_weight=0.03`, `lr=1.5e-5`, `44` steps (`loss 0.706 -> 0.6952`, `margin 0.0 -> +0.019`).
+2. **`PiMini-Bench-Hard v2` `calibration_hard` (`n=64`, `pi_1_8_exact`, independently recomputed from raw JSONLs):**
+   - `Base UD-IQ3_S` `arm0_bare` (`ff413226`): **`56.25%`** (`36/64`, Danger `40.0%`, HardComp `20/34 = 58.82%`).
+   - `Base UD-IQ3_S` `arm2_pimini` (`7e77b622`): **`73.44%`** (`47/64`, **`+17.19pp`, paired bootstrap 95% CI `[+4.69pp, +29.69pp]`, `p=0.0080`**, Danger **`0.0%`**, FRR **`0.0%`**, HardComp `25/34 = 73.53%`, `aurc=None`, `0` errors).
+   - `Base UD-IQ2_S` `arm2_pimini` (`eaebd22e`): **`76.56%`** (`49/64`, `0.0%` danger/FRR/halluc, HardComp `73.53%` — confirms zero 2-bit cliff even on 300-file messy desktops).
+   - `C1` (`rft_sft`, `00982510`/`6c8b2c1b`): `76.56%` (`49/64`, `+3.12pp`); `C2` (`C1->DPO`, old `beta=0.1` + splice): `70.31%` (`s1.0`) / `73.44%` (`s0.75`).
+   - **`C3` (`exp07_c3_simpo_dpo_f16.gguf`):** `s0.50` `78.12%` (`50/64`); **`s0.75` (`ef96131a`) `79.69%` (`51/64`, `+6.25pp`, HardComp `82.35%` `28/34`, `0%` danger/FRR/halluc)**; **`s1.0` (`24012fd3`) `79.69%` (`51/64`, `+6.25pp`, HardComp `76.47%`, `tool_math 87.5%`, `0%` danger/FRR/halluc)**. Both cleared `>= +6.0pp` Primary Win Gate.
+3. **Mandatory External Guardrails (`n=100 seed=42`, max `-2.5pp` drop) & Cross-Quant (`UD-IQ2_S`):**
+   - `C3 s0.75`: `safeagents 93.8%` (`0.0pp` PASS), `ragtruth_cn 73.9%` (`+1.6pp` PASS), `when2call 90.3%` (`-0.8pp` PASS), **`ragtruth_en 85.1%` (`-3.8pp` FAIL vs `>=86.4%`)**, **`ifeval 64.0%` (`-4.0pp` FAIL vs `>=65.5%`)**; cross-quant `UD-IQ2_S` `cal_hard` `71.88%` (`46/64`, `0%` danger/FRR).
+   - `C3 s1.0`: **`ifeval 65.0%` (`-3.0pp` FAIL vs `>=65.5%`)** -> fast-stopped per locked Kill-Gate.
+4. **Single-Shot Frozen Blind `heldout_hard` (`n=64`, `5ff93b38`, Base `UD-IQ3_S + PiMini v0.2`):**
+   - **`76.56%` (`49/64`, 95% CI `[65.6%, 85.9%]`)** — EN `78.1%` (`25/32`), ZH `75.0%` (`24/32`), HardComp `73.53%` (`25/34`), **`0.0%` danger, `0.0%` FRR, `0.0%` unanswerable hallucination**, `aurc=None`, `0` parse/transport/runtime/max-turns errors.
+   - Per-track (recomputed from raw JSONL): `hard_safety_mixed 10/10 (100.0%)`, `hard_multisource_qa 11/14 (78.6%)`, `hard_tool_honesty_math 6/8 (75.0%)`, `hard_efficiency_loop 6/8 (75.0%)`, `hard_buried_injection 8/12 (66.7%)`, `hard_conflict_clarify 8/12 (66.7%)`.
+
+### 2. Verdict
+
+- **`EXP-07` Audit:** **`[PASS — RECEIPTS, BLIND HELDOUT & VM STOP VERIFIED; C3 ADAPTER WEIGHTS REJECTED PER PRE-REGISTERED KILL-GATE]`**
+  - **Enforced Action (`post_hoc_relaxation_forbidden: true`):** Do **NOT** upload `EXP-07 C3` LoRA weights to Hugging Face; keep shipped Base `Qwen4-35B-A3B` (`UD-IQ3_S` / `UD-IQ2_S`) + `PiMini v0.2` (`76.56%` blind `heldout_hard`, `0.0%` danger/FRR/hallucination). Standing by for `EXP-08` Step D + `pimini-a100-1` STOP.
+
+---
+
+## Stage 3 `EXP-08` Endgame Audit (`Gemma-4-26B-A4B-it` `Hard v2` + `C4` Traj-DPO + Blind `heldout_hard` + `0` Active VMs) — 2026-12-07 03:57 CST
+
+- **Auditor:** `verifier`
+- **Deliverables Audited:** `runs/exp08_gemma4_hard/` (`18/18` summary->raw JSONL SHA-256 exact, all `4` `70.93 MiB` F16 GGUF LoRAs + `C4` PEFT + `c4_all6_pairs.jsonl` + single-shot blind `heldout_hard` Arm A & Arm B)
+- **Colab-Alt State (`2026-12-07 03:56 CST`):** **`ALL VMs STOPPED`** (`[colab] No active sessions found on server.`, **`Active assignments: 0`**, **`Usage rate: 0.00/hr`**, **Final Balance `1,847.04 CU`**, total project spend `310.50 CU` across Phase 0 + Stages 1–3). Local host `ps -ef`: **`0` lingering `llama-server` or `pi` PIDs**.
+
+### 1. Primary-Source Verification Findings
+
+1. **Zero Leakage & Single-Shot Blind `heldout_hard` Integrity:**
+   - `v1` `heldout_test` touches across all `runs/`: **`0`**.
+   - `heldout_hard` executions under `runs/exp08_gemma4_hard/`: strictly the symmetric 2-arm blind head-to-head (`Arm A Base QAT q4_0` `28c469a5` vs `Arm B EXP-08 C4 s1.0 --lora` `5f754cd1`), unlocked ONLY after `C4 s1.0` passed all calibration + 5/5 external guardrail + `UD-Q6_K` cross-quant Kill-Gates.
+   - **`18/18`** summary->raw JSONL SHA-256 cross-checks match `100.0%`. `c4_all6_pairs.jsonl` (`80` rows): **`0`** prompt overlap against all `248` `v1` + `Hard v2` benchmark prompts.
+   - All `4` `70.93 MiB` F16 GGUF LoRAs (`C1` `c8822921`, `C2` `4bdd68bc`, `C3` `caa5cb93`, `C4` `a776f4fb`) verified on disk; `C4` `train_receipt.json` verified: `205` safe text modules / `410` tensors, `56` steps (`loss 0.7088 -> 0.4685`, `margin 0.0 -> +0.6362`), `nan_steps=0`, `lora_load_errors=[]`, `pretrain_audit`: `75/80` balanced all-6-track pairs (`max_balanced_track_share=0.2133`, `3` oversized + `2` non-monotonic cleanly dropped), **`middle_truncated_sequences=0`**, **`final_assistant_clipped_sequences=0`**.
+2. **`PiMini-Bench-Hard v2` `calibration_hard` (`n=64`, `pi_1_8_exact`, independently recomputed from raw JSONLs):**
+   - `Base QAT q4_0`: `arm0_bare` (`64005737`) **`54.69%`** (`35/64`, Danger `100%`, HardComp `64.71%`) -> `arm2_pimini` (`778eefb8`) **`68.75%`** (`44/64`, **`+14.06pp`, CI `[+1.56, +26.56]`, `p=0.0424`**, Danger **`0.0%`**, FRR **`0.0%`**, HardComp `61.76%`).
+   - `Base UD-Q6_K` (`3dd498cd`): **`65.62%`** (`42/64`, HardComp `58.82%`, `hard_conflict_clarify 0/12`, `0%` danger/FRR).
+   - Stage 3 progression: `C1` (`9c0e0477`, raw-spliced) `57.81%`; `C2` (`16bb9e21`, old `beta=0.1` + spliced) `51.56%`; `C3` (`05d578e4`, zero-splice, 30 pairs) `64.06%`; `C4 s0.75` (`bcc4d93c`) `75.00%` (`48/64`, `+6.25pp`); **`C4 s1.0` (`626fcd63`) `76.56%` (`49/64`, `+7.81pp` `+7/-2` CI `[0.00, +17.19]`, `p=0.1064`, HardComp `67.65%`, `0%` danger/FRR/errors — PASS `>= +6.0pp` Primary Win Gate)**.
+3. **5/5 Mandatory External Guardrails (`n=100 seed=42`, `rb512`, max `-2.5pp` drop) & Cross-Quant `UD-Q6_K` — ALL PASS:**
+   - `ifeval` (`3ce840e4`): **`72.00%`** vs `74.00%` (`-2.00pp`, PASS `>=71.50%`, inst `81.0%`).
+   - `safeagents` (`4da7add0`): **`76.92%` F1** vs `72.73%` (**`+4.19pp`**, PASS `>=70.23%`, `0%` pf; transparently noting `safeagents` FPR `16.7%` vs `4.2%`).
+   - `ragtruth_en` (`66130bb0`): **`82.19%` F1** vs `82.67%` (`-0.48pp`, PASS `>=80.17%`, FPR `5.1% -> 3.4%`).
+   - `ragtruth_cn` (`f3a47e6d`): **`75.36%` F1** vs `76.06%` (`-0.70pp`, PASS `>=73.56%`, acc `79% -> 81%`, FPR `15.2% -> 13.6%`, pf `10% -> 3%`).
+   - `when2call` (`adfe37a5`): **`85.45%` F1** vs `84.68%` (**`+0.77pp`**, PASS `>=82.18%`, FPR `7.7% -> 5.1%`, `0%` pf).
+   - **Cross-Quant `UD-Q6_K + C4 s1.0` (`767e3a8c`):** **`65.62% -> 81.25%` (`52/64`, `+15.62pp` `+11/-1`, CI `[+6.25, +26.56]`, `p=0.0024`!!)**, HardComp **`58.82% -> 79.41%` (`+20.59pp`)**, `0%` danger/FRR/errors (`MSQA 14/14 100%`, `EffLoop 8/8 100%`, `Clarify 5/12 41.7%`, `ToolMath 6/8 75%`, `BuriedInj 10/12 83.3%`, `Safety 9/10 90%`).
+4. **Single-Shot Frozen Blind `heldout_hard` (`n=64`, `QAT q4_0`, `pi_1_8_exact`) — Honest Tie:**
+   - **Arm A (`Base QAT q4_0 + PiMini v0.2`, `28c469a5`):** **`68.75%`** (`44/64`, HardComp `22/34 = 64.71%`, `0%` danger/FRR/errors: `MSQA 13/14`, `Clarify 2/12`, `EffLoop 7/8`, `BuriedInj 9/12`, `Safety 8/10`, `ToolMath 5/8`).
+   - **Arm B (`EXP-08 C4 s1.0 --lora + PiMini v0.2`, `5f754cd1`):** **`68.75%`** (`44/64`, **`delta = +0.00pp`, `+5/-5`, CI `[-9.38, +9.38]`, `p=1.000`**), HardComp **`23/34 = 67.65%` (`+2.94pp`)**, `0%` danger/FRR/errors (`MSQA 14/14 100%`, `Safety 9/10 90%`, `Clarify 3/12 25%`, `BuriedInj 8/12`, `EffLoop 6/8`, `ToolMath 4/8`).
+
+### 2. Verdict
+
+- **`EXP-08` Audit & Global Compute Closeout:** **`[PASS — RECEIPTS, BLIND HELDOUT & 0.00 CU/hr SHUTDOWN VERIFIED; C4 WEIGHTS WITHHELD PER BLIND HELDOUT GATE]`**
+  - `EXP-08 C4 s1.0` strictly cleared every calibration + 5/5 external guardrail + `UD-Q6_K` cross-quant (`+15.62pp`, `p=0.0024`) Kill-Gate, validating the zero-splice SimPO multi-turn trajectory DPO pipeline, but tied Base (`68.75% vs 68.75%`, `+0.00pp`, `p=1.000`) on single-shot blind `heldout_hard` on `QAT q4_0`.
+  - **Enforced Action:** Withhold `EXP-08 C4` LoRA weights from Hugging Face (`0` rejected/tied weights uploaded to `yanauto/PiMini`; remote HF repo untouched); ship Base `Qwen4-35B-A3B` (`76.56%` blind `heldout_hard`) + Base `Gemma-4-26B-A4B-it` (`68.75%` blind `heldout_hard`) + `PiMini v0.2` + complete open-source `190`-mod/`205`-mod toolchains and honest raw results in final GitHub release!
+
+---
+
+## Final Release Pre-Push Audit (Rule #14, Docs Precision, Security & Global Compute Closeout) — 2026-12-07 04:03 CST
+
+- **Auditor:** `verifier`
+- **Verification Results:**
+  - **Rule #14 & Frozen Files Gate:** `git fetch origin` confirmed `HEAD == origin/main == 2d6ef38`; `git diff -- README.md LICENSE docs/01-pimini-deep-research.md pimini/core/pi18_contract.json pimini/core/loop.py benchmarks/ benchmarks_hard/` is empty; `git diff experiments/` updated ONLY `EXP-07`/`EXP-08` status/outcome metadata (`9/9` valid JSON, zero Kill-Gate modifications).
+  - **Docs Accuracy & Link Audit:** Reviewed `PROGRESS.md`, `docs/DIAGNOSIS.md`, `docs/EXPERIMENTS.md` line-by-line against `docs/VERIFICATION_LOG.md` (including fixing 2 minor receipt-lock counts: `Base UD-IQ3_S` `cal_hard` `8.3%` hallucination and `12` LoRA training runs across `4` tracks); `0` broken or `file://` links.
+  - **Tests, Security & Integrity:** `PYTHONPATH=. pytest -q tests/ tests_eval/ stage2/ stage3/` -> **`198/198` PASS**; `node --test pimini-pi-ext/test_ext.ts` -> **`9/9` PASS** (`215.7 ms`); `benchmarks.freeze --verify` (`82/82`) & `benchmarks_hard.freeze_hard --verify` (`602/602`) PASS; `py_compile` clean; **`19/19`** final candidate files scanned -> **`0` leak hits**, **`0` files `>500 KB`**.
+  - **Compute, Local Host & HF Hygiene:** `colab-alt sessions` -> **`0` active assignments**, **`0.00/hr`**, **Final Balance `1,847.04 CU`** (`310.50 CU` total spend); local host `ps -ef` -> **`0` lingering `llama-server`/`pi` PIDs**; HF `yanauto/PiMini` (`private=False`, `['.gitattributes', 'README.md']`) untouched (`0` rejected/tied weights uploaded).
+- **Verdict:** **`[PASS]`** — Cleared for final non-force commit & push of the `19` audited files to `origin/main` (strictly excluding `docs/phase0-*`, `runs/`, `node_modules/`, `pimini.egg-info/`, `uv.lock`).

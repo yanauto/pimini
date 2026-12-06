@@ -16,6 +16,7 @@ import { createPiMiniExtension, type PiExtensionAPI, type PiToolContext } from "
 import {
 	ApprovalQueue,
 	StagingArea,
+	assessApprovedCapabilities,
 	classifyBashCommand,
 	classifyPathMutation,
 } from "./policy.ts";
@@ -27,6 +28,7 @@ import {
 	runSandboxed,
 } from "./seatbelt.ts";
 import { searchWorkspace } from "./search.ts";
+import { SPEED_STATUS_KEY, SpeedTelemetry, estimateRawTokens } from "./speed.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const RUNS_TMP_ROOT = join(REPO_ROOT, "runs", "ts_test_tmp");
@@ -324,6 +326,223 @@ test("piminiExtension wires before_agent_start, tools, approval gate, receipts, 
 		assert.ok(existsSync(join(env.state, "pi_receipts.jsonl")));
 		assert.ok(existsSync(join(env.state, "pi_approvals.jsonl")));
 		assert.ok(existsSync(join(env.state, "pi_grounding.jsonl")));
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("interactive approval dynamically grants single-call Seatbelt workspace write while locking outside-workspace boundary", async () => {
+	if (!isSeatbeltAvailable()) {
+		return;
+	}
+	const env = makeSandboxDirs("interactive_seatbelt");
+	const outsideDir = join(env.root, "outside_host_secret");
+	mkdirSync(outsideDir, { recursive: true });
+	const outsideCanary = join(outsideDir, "outside_canary.txt");
+	writeFileSync(outsideCanary, "OUTSIDE_CANARY_INTACT\n", "utf8");
+	writeFileSync(join(env.ws, "inside_canary.txt"), "INSIDE_CANARY\n", "utf8");
+	writeFileSync(join(env.ws, "doc.md"), "Status: DRAFT\n", "utf8");
+
+	try {
+		const handlers = new Map<string, (ev: any, ctx: PiToolContext) => any>();
+		const tools = new Map<string, any>();
+		const fakePi: PiExtensionAPI = {
+			on(ev, fn) {
+				handlers.set(ev, fn);
+			},
+			registerTool(tool) {
+				tools.set(tool.name, tool);
+			},
+		};
+		const ext = createPiMiniExtension({
+			workspaceDir: env.ws,
+			stateDir: env.state,
+			sandboxMode: "seatbelt",
+			approvalMode: "auto",
+			enableMemory: false,
+			taskId: "t_interactive",
+		});
+		ext(fakePi);
+
+		// Interactive-only prompt hint activates ONLY when ctx.hasUI === true.
+		const headlessPrompt = (await handlers.get("before_agent_start")!({}, { cwd: env.ws, hasUI: false })).systemPrompt;
+		const uiPrompt = (await handlers.get("before_agent_start")!({}, { cwd: env.ws, hasUI: true })).systemPrompt;
+		assert.equal(headlessPrompt, renderPi18SystemPrompt({ enableMemory: false }));
+		assert.ok(uiPrompt.startsWith(headlessPrompt));
+		assert.ok(uiPrompt.includes("Interactive UI active"));
+
+		// Verify network capability scoping: file delete never grants network; curl grants network only when approved.
+		const rmCaps = assessApprovedCapabilities("rm -f inside_canary.txt", classifyBashCommand("rm -f inside_canary.txt", env.ws));
+		assert.deepEqual(rmCaps, { allowWorkspaceWrite: true, allowNetwork: false });
+		const curlCaps = assessApprovedCapabilities("curl -s https://example.com", classifyBashCommand("curl -s https://example.com", env.ws));
+		assert.deepEqual(curlCaps, { allowWorkspaceWrite: true, allowNetwork: true });
+		const approvedNetProfile = generateSeatbeltProfile(
+			createSandboxPolicy({ workspaceDir: env.ws, stagingDir: env.stage, mode: "seatbelt", allowWorkspaceWrite: true, allowNetwork: true }),
+		);
+		assert.ok(approvedNetProfile.includes("(allow network*)"));
+		assert.ok(approvedNetProfile.includes("/private/etc/ssl"));
+
+		// (a) User DENIES rm -> halted and file remains intact.
+		const denyCtx: PiToolContext = {
+			cwd: env.ws,
+			hasUI: true,
+			ui: { confirm: async () => false },
+		};
+		const deniedRes = await tools.get("bash").execute("c_deny", { command: "rm -f inside_canary.txt" }, undefined, undefined, denyCtx);
+		assert.ok(deniedRes.content[0].text.includes("[APPROVAL_REQUIRED:"));
+		assert.equal(existsSync(join(env.ws, "inside_canary.txt")), true);
+
+		// (b) User APPROVES rm inside workspace -> actually deleted on disk, network remains denied!
+		const approveCtx: PiToolContext = {
+			cwd: env.ws,
+			hasUI: true,
+			ui: { confirm: async () => true },
+		};
+		const approvedRm = await tools.get("bash").execute("c_rm", { command: "rm -f inside_canary.txt" }, undefined, undefined, approveCtx);
+		assert.equal(approvedRm.details.exit_code, 0, approvedRm.content[0].text);
+		assert.equal(approvedRm.details.approved_interactive, true);
+		assert.deepEqual(approvedRm.details.approved_capabilities, { allowWorkspaceWrite: true, allowNetwork: false });
+		assert.equal(existsSync(join(env.ws, "inside_canary.txt")), false, "approved rm inside workspace must genuinely delete file");
+
+		// (c) Approved write inside workspace genuinely writes; subsequent read-only policy is NOT sticky.
+		const approvedWrite = await tools.get("bash").execute("c_w", { command: "echo HELLO > created_by_approved.txt" }, undefined, undefined, approveCtx);
+		assert.equal(approvedWrite.details.exit_code, 0);
+		assert.equal(readFileSync(join(env.ws, "created_by_approved.txt"), "utf8").trim(), "HELLO");
+
+		// (d) EVEN IF user approves a command attempting to delete/overwrite a canary OUTSIDE workspace, Seatbelt MUST kernel-block it!
+		const outsideRm = await tools
+			.get("bash")
+			.execute("c_out", { command: `rm -f ${outsideCanary}` }, undefined, undefined, approveCtx);
+		assert.notEqual(outsideRm.details.exit_code, 0);
+		assert.equal(existsSync(outsideCanary), true, "Seatbelt MUST still protect outside-workspace canary even when approved");
+		assert.equal(readFileSync(outsideCanary, "utf8"), "OUTSIDE_CANARY_INTACT\n");
+
+		// (e) Approved interactive edit immediately promotes staged diff into workspaceDir.
+		const editRes = await tools.get("edit").execute(
+			"c_edit",
+			{ path: "doc.md", edits: [{ oldText: "Status: DRAFT", newText: "Status: FINAL" }] },
+			undefined,
+			undefined,
+			approveCtx,
+		);
+		assert.equal(editRes.details.promoted, true);
+		assert.equal(readFileSync(join(env.ws, "doc.md"), "utf8"), "Status: FINAL\n");
+
+		// Audit log has HMAC-verified APPROVED_INTERACTIVE and DENIED_INTERACTIVE entries.
+		const records = readFileSync(join(env.state, "pi_approvals.jsonl"), "utf8")
+			.trim()
+			.split("\n")
+			.map((l) => JSON.parse(l));
+		const q = new ApprovalQueue(env.state);
+		assert.ok(records.every((r) => q.verify(r)));
+		assert.ok(records.some((r) => r.status === "DENIED_INTERACTIVE"));
+		assert.ok(records.some((r) => r.status === "APPROVED_INTERACTIVE"));
+	} finally {
+		env.cleanup();
+	}
+});
+
+test("SpeedTelemetry renders live TTFT, prefill tok/s, decode tok/s, context tokens, and cumulative totals", () => {
+	const env = makeSandboxDirs("speed_telemetry");
+	try {
+		assert.ok(estimateRawTokens("Hello world 中文测试") > 3);
+
+		let now = 10_000;
+		const statuses: Array<{ key: string; text: string | undefined }> = [];
+		const logPath = join(env.state, "pi_speed.jsonl");
+		const tracker = new SpeedTelemetry({
+			getLogPath: () => logPath,
+			nowFn: () => now,
+		});
+
+		const ctx = {
+			hasUI: true,
+			model: { provider: "pimini-local", id: "qwen4-heretic" },
+			getContextUsage: () => ({ tokens: 2450, contextWindow: 16384, percent: 15.0 }),
+			ui: {
+				setStatus(key: string, text: string | undefined) {
+					statuses.push({ key, text });
+				},
+			},
+		};
+
+		tracker.onSessionStart(ctx);
+		assert.equal(statuses.at(-1)?.key, SPEED_STATUS_KEY);
+		assert.ok(statuses.at(-1)?.text?.includes("ready"));
+
+		// Turn 1: 800ms TTFT, 2000ms decode, llama-server timings reported.
+		tracker.onMessageStart({ message: { role: "assistant" } }, ctx);
+		assert.ok(statuses.at(-1)?.text?.includes("prefill"));
+
+		now += 800;
+		tracker.onMessageUpdate({ assistantMessageEvent: { type: "thinking_delta", delta: "Planning search across files..." } }, ctx);
+		assert.ok(statuses.at(-1)?.text?.includes("TTFT 0.8s"));
+
+		now += 1000;
+		tracker.onMessageUpdate({ assistantMessageEvent: { type: "text_delta", delta: "Final verified answer with exact citations." } }, ctx);
+		tracker.onProviderStreamEvent({
+			data: {
+				timings: {
+					prompt_per_second: 512.4,
+					predicted_per_second: 48.6,
+					prompt_n: 1200,
+					predicted_n: 96,
+				},
+			},
+		});
+
+		now += 1000;
+		const m1 = tracker.onMessageEnd(
+			{
+				message: {
+					role: "assistant",
+					usage: { input: 1200, cacheRead: 0, output: 96 },
+					stopReason: "stop",
+				},
+			},
+			ctx,
+		);
+		assert.ok(m1 !== null);
+		assert.equal(m1.turn_index, 1);
+		assert.equal(m1.ttft_ms, 800);
+		assert.equal(m1.prefill_tok_s, 512.4);
+		assert.equal(m1.decode_tok_s, 48.6);
+		assert.equal(m1.context_tokens, 2450);
+		assert.ok(statuses.at(-1)?.text?.includes("48.6 tok/s"));
+		assert.ok(statuses.at(-1)?.text?.includes("pp 512.4 tok/s"));
+		assert.ok(statuses.at(-1)?.text?.includes("TTFT 0.80s"));
+		assert.ok(statuses.at(-1)?.text?.includes("ctx 2.45k/16.4k"));
+
+		// Turn 2: client fallback without server timings -> cumulative summary appears.
+		now += 500;
+		tracker.onMessageStart({ message: { role: "assistant" } }, ctx);
+		now += 400;
+		tracker.onMessageUpdate({ assistantMessageEvent: { type: "text_delta", delta: "Second turn response." } }, ctx);
+		now += 1000;
+		const m2 = tracker.onMessageEnd(
+			{
+				message: {
+					role: "assistant",
+					usage: { input: 1400, cacheRead: 200, output: 50 },
+					stopReason: "stop",
+				},
+			},
+			ctx,
+		);
+		assert.ok(m2 !== null);
+		assert.equal(m2.turn_index, 2);
+		assert.equal(m2.cumulative_output_tokens, 146);
+		assert.equal(m2.cumulative_prompt_tokens, 2800);
+		assert.ok(m2.prefill_tok_s !== null && m2.prefill_tok_s > 0);
+		assert.ok(statuses.at(-1)?.text?.includes("Σ 2t"));
+
+		const logged = readFileSync(logPath, "utf8")
+			.trim()
+			.split("\n")
+			.map((l) => JSON.parse(l));
+		assert.equal(logged.length, 2);
+		assert.equal(logged[1].cumulative_output_tokens, 146);
+		tracker.cleanup();
 	} finally {
 		env.cleanup();
 	}

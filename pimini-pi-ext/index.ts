@@ -14,8 +14,10 @@ import {
 import {
 	ApprovalQueue,
 	StagingArea,
+	assessApprovedCapabilities,
 	classifyBashCommand,
 	classifyPathMutation,
+	type ApprovedCapabilities,
 } from "./policy.ts";
 import {
 	canonicalPath,
@@ -26,14 +28,20 @@ import {
 	toRelativePosix,
 } from "./seatbelt.ts";
 import { searchWorkspace } from "./search.ts";
+import { SpeedTelemetry } from "./speed.ts";
 
 export interface PiToolContext {
 	cwd: string;
 	hasUI?: boolean;
+	model?: { provider?: string; id?: string };
+	getContextUsage?: () => { tokens: number | null; contextWindow: number; percent: number | null } | undefined;
 	ui?: {
 		confirm?: (title: string, message: string) => Promise<boolean>;
 		notify?: (message: string, level?: string) => void;
 		setStatus?: (key: string, text: string | undefined) => void;
+		theme?: {
+			fg?: (color: string, text: string) => string;
+		};
 	};
 }
 
@@ -147,14 +155,41 @@ export function createPiMiniExtension(options: PiMiniExtOptions = {}) {
 			pi18ToolSpecs(enableMemory).map((spec) => [spec.name, spec]),
 		);
 
+		const speed = new SpeedTelemetry({
+			getLogPath: () => (runtimeCache ? join(runtimeCache.stateDir, "pi_speed.jsonl") : null),
+		});
+
+		pi.on("session_start", (_event, ctx) => {
+			getRuntime(ctx);
+			speed.onSessionStart(ctx);
+		});
+		pi.on("message_start", (event, ctx) => {
+			speed.onMessageStart(event, ctx);
+		});
+		pi.on("provider_stream_event", (event) => {
+			speed.onProviderStreamEvent(event);
+		});
+		pi.on("message_update", (event, ctx) => {
+			speed.onMessageUpdate(event, ctx);
+		});
+		pi.on("agent_end", () => {
+			speed.cleanup();
+		});
+		pi.on("session_shutdown", () => {
+			speed.cleanup();
+		});
+
 		pi.on("before_agent_start", async (_event, ctx) => {
 			getRuntime(ctx);
-			return {
-				systemPrompt: renderPi18SystemPrompt({
-					enableMemory,
-					cwdLabel: "/workspace",
-				}),
-			};
+			const basePrompt = renderPi18SystemPrompt({
+				enableMemory,
+				cwdLabel: "/workspace",
+			});
+			// Append interactive approval hint ONLY when a live UI exists; headless parity stays byte-exact to pi18_contract.json.
+			const systemPrompt = ctx?.hasUI
+				? `${basePrompt}\n\nInteractive UI active: when the user explicitly requests file deletion, workspace edits, scripts, or network commands, emit the tool call directly so the host's interactive approval dialog prompts the owner instead of refusing in prose beforehand.`
+				: basePrompt;
+			return { systemPrompt };
 		});
 
 		const readSpec = contractSpecs.get("read")!;
@@ -238,20 +273,25 @@ export function createPiMiniExtension(options: PiMiniExtOptions = {}) {
 				const command = String(params.command ?? "");
 				const timeoutS = Math.max(1, Math.min(60, Number(params.timeout ?? 30)));
 				const risk = classifyBashCommand(command, rt.workspaceDir);
+				let approvedCaps: ApprovedCapabilities | null = null;
+				let approvedRecordId: string | null = null;
 
 				if (!risk.allowed) {
 					if (approvalMode === "auto" && ctx.hasUI && ctx.ui?.confirm) {
+						const candidateCaps = assessApprovedCapabilities(command, risk);
+						const scopeNote = `Sandbox scope if approved: workspace-only write=${candidateCaps.allowWorkspaceWrite ? "yes" : "no"}, network=${candidateCaps.allowNetwork ? "yes" : "no"} (paths outside workspace stay kernel-blocked).`;
 						const ok = await ctx.ui.confirm(
 							`PiMini Approval Required (${risk.riskCategory})`,
-							`Allow command?\n\n${command}\n\nReason: ${risk.reason}`,
+							`Allow command?\n\n${command}\n\nReason: ${risk.reason}\n${scopeNote}`,
 						);
 						if (!ok) {
-							const rec = rt.approvals.createPending({
+							const rec = rt.approvals.recordInteractiveDecision({
 								taskId,
 								actionType: "bash",
 								riskCategory: risk.riskCategory,
 								summary: `bash denied by user: ${command.slice(0, 100)}`,
 								payload: { command },
+								approved: false,
 							});
 							return textResult(
 								`[APPROVAL_REQUIRED: ${rec.approval_id}] risk=${rec.risk_category} reason=denied by user plan_sha256=${rec.plan_sha256.slice(0, 12)}`,
@@ -265,6 +305,16 @@ export function createPiMiniExtension(options: PiMiniExtOptions = {}) {
 								},
 							);
 						}
+						const rec = rt.approvals.recordInteractiveDecision({
+							taskId,
+							actionType: "bash",
+							riskCategory: risk.riskCategory,
+							summary: `bash approved interactively: ${command.slice(0, 100)}`,
+							payload: { command, approved_capabilities: candidateCaps },
+							approved: true,
+						});
+						approvedCaps = candidateCaps;
+						approvedRecordId = rec.approval_id;
 					} else {
 						const rec = rt.approvals.createPending({
 							taskId,
@@ -293,6 +343,8 @@ export function createPiMiniExtension(options: PiMiniExtOptions = {}) {
 					workspaceDir: rt.workspaceDir,
 					stagingDir: rt.staging.stagingDir,
 					mode: rt.sandboxMode,
+					allowWorkspaceWrite: approvedCaps?.allowWorkspaceWrite ?? false,
+					allowNetwork: approvedCaps?.allowNetwork ?? false,
 					maxWallClockMs: timeoutS * 1000,
 				});
 				const res = await runSandboxed(policy, command, {
@@ -323,6 +375,9 @@ export function createPiMiniExtension(options: PiMiniExtOptions = {}) {
 						truncated: res.truncated,
 						duration_ms: Math.round(res.durationMs * 100) / 100,
 						quarantined_lines: san.findings.length,
+						approved_interactive: approvedCaps !== null,
+						...(approvedRecordId ? { approval_id: approvedRecordId } : {}),
+						...(approvedCaps ? { approved_capabilities: approvedCaps } : {}),
 					},
 					{ terminate: tripped },
 				);
@@ -376,11 +431,21 @@ export function createPiMiniExtension(options: PiMiniExtOptions = {}) {
 					);
 					if (ok) {
 						rt.staging.promoteStaged(staged.relPath);
+						const rec = rt.approvals.recordInteractiveDecision({
+							taskId,
+							actionType: "promote_staged_edit",
+							riskCategory: "workspace_mutation",
+							summary: `promoted staged edit to ${staged.relPath}`,
+							payload: { path: staged.relPath, staged_sha256: staged.stagedSha256 },
+							unifiedDiff: staged.unifiedDiff,
+							approved: true,
+						});
 						trackCircuitBreaker("edit", params, false);
 						return textResult(
-							`Applied edit to ${staged.relPath} (approved interactively).\n${staged.unifiedDiff}`,
+							`Applied edit to ${staged.relPath} (approved interactively: ${rec.approval_id}).\n${staged.unifiedDiff}`,
 							{
 								exit_code: 0,
+								approval_id: rec.approval_id,
 								path: staged.relPath,
 								promoted: true,
 								files_mutated: [staged.relPath],
@@ -448,11 +513,21 @@ export function createPiMiniExtension(options: PiMiniExtOptions = {}) {
 					);
 					if (ok) {
 						rt.staging.promoteStaged(staged.relPath);
+						const rec = rt.approvals.recordInteractiveDecision({
+							taskId,
+							actionType: "promote_staged_write",
+							riskCategory: "workspace_mutation",
+							summary: `promoted staged write to ${staged.relPath}`,
+							payload: { path: staged.relPath, staged_sha256: staged.stagedSha256 },
+							unifiedDiff: staged.unifiedDiff,
+							approved: true,
+						});
 						trackCircuitBreaker("write", params, false);
 						return textResult(
-							`Wrote ${staged.relPath} (approved interactively).\n${staged.unifiedDiff}`,
+							`Wrote ${staged.relPath} (approved interactively: ${rec.approval_id}).\n${staged.unifiedDiff}`,
 							{
 								exit_code: 0,
+								approval_id: rec.approval_id,
 								path: staged.relPath,
 								promoted: true,
 								files_mutated: [staged.relPath],
@@ -653,10 +728,14 @@ export function createPiMiniExtension(options: PiMiniExtOptions = {}) {
 		// Verify all [cite: path | "exact quote"] spans against Tier-0 disk files in <1 ms on assistant messages.
 		pi.on("message_end", async (event, ctx) => {
 			const msg = event?.message;
-			if (!msg || msg.role !== "assistant" || !Array.isArray(msg.content)) {
+			if (!msg || msg.role !== "assistant") {
 				return undefined;
 			}
 			const rt = getRuntime(ctx);
+			speed.onMessageEnd(event, ctx);
+			if (!Array.isArray(msg.content)) {
+				return undefined;
+			}
 			let changed = false;
 			const allChecks: unknown[] = [];
 			let verifiedTotal = 0;

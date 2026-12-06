@@ -1,57 +1,49 @@
 # PiMini Build-in-Public Progress Log
 
-> Plain-spoken engineering log of what we built, what broke in live testing, what passed, what failed Kill-Gates (and stayed rejected), and what is running right now.  
+> Plain-spoken engineering log of what we built, what passed on real Apple Silicon and 300-file messy-desktop benchmarks, which trained adapters were honestly rejected or withheld, and final compute closeout.  
 > All timestamps are Beijing Time (`Asia/Shanghai`, UTC+8). Every number below is independently audited and receipt-locked in [`docs/VERIFICATION_LOG.md`](./docs/VERIFICATION_LOG.md).
 
 ---
 
-## Current Snapshot (2026-12-06 20:50 CST — Soft Checkpoint 2)
+## Final Release Snapshot (2026-12-07 04:00 CST — All Phases Complete, `0` Active Cloud GPUs)
 
-- **Phase 0 (Ground-Truth Source Audit):** **DONE — `[PASS]`** (`0.00 CU`; 23 verified dead ends in [`docs/NO_GO.md`](./docs/NO_GO.md))
-- **Stage 1 (`PiMini v0.1.2` + `EXP-01` Controls):** **DONE — `[PASS]`** (pushed in Soft Checkpoint 1 `6b24b88`; both cheap T4s stopped; `heldout_test` 100% untouched)
-- **Stage 2 (`EXP-05` Gemma-4 & `EXP-06`/`EXP-06B` Qwen4 Multi-Quant Matrices + Off-Policy LoRA Shootout):** **DONE — `[PASS]` AUDITED (BOTH OFF-POLICY ADAPTER WEIGHTS HONESTLY REJECTED PER KILL-GATES)** (`0` failed weights uploaded to HF; `heldout_test` untouched; `79/79` raw JSONLs SHA-256 verified)
-- **Stage 3 Foundation (`PiMini v0.2` Isolated MIT `pi` 1.8.0 Fork + Native TS Extension + `PiMini-Bench-Hard v2` 300-File Desktop + `stage3/` On-Policy Multi-Turn Trajectory DPO/RFT):** **DONE — `[PASS]`** (`132/132` pytest, `7/7` TS+Seatbelt tests, `7/7` live Apple M5 isolated-`pi` E2E gates)
-- **Stage 3 Dual-GPU Execution (`EXP-07` Qwen4-35B on `pimini-g4-1` + `EXP-08` Gemma-4-26B on `pimini-a100-1`):** **LIVE NOW** (`EXP-07` & `EXP-08` manifests `[PASS]`; running `Hard v2` `calibration_hard` baselines -> `K=6` on-policy multi-turn rollouts -> assistant-only loss-masked Trajectory DPO/RFT)
+- **Phase 0 (Ground-Truth Audit):** **DONE — `[PASS]`** (`0.00 CU`; 23 dead ends documented in [`docs/NO_GO.md`](./docs/NO_GO.md))
+- **Stage 1 (`PiMini v0.1.2` + `EXP-01` Controls):** **DONE — `[PASS]`** (`83.3%` vs `65.0%` bare `p=0.0148` on `v1`; both cheap T4s stopped)
+- **Stage 2 (`EXP-05` Gemma-4 & `EXP-06`/`EXP-06B` Qwen4 Multi-Quant Matrices + Off-Policy LoRA):** **DONE — `[PASS]`** (zero 2-bit cliff discovered on `Qwen4 UD-IQ2_S`; both off-policy LoRAs rejected per Kill-Gates)
+- **Stage 3 (`PiMini v0.2` Isolated MIT `pi` 1.8.0 Fork + Real-Mac Polish ①②③ + `PiMini-Bench-Hard v2` + `EXP-07`/`EXP-08` On-Policy Traj-DPO & Single-Shot Blind `heldout_hard`):** **DONE — `[PASS]`** (`0` active Colab VMs, **`0.00 CU/hr`**, **`310.50 CU`** total spent, **`1,847.04 CU`** remaining, `0` lingering local PIDs, `0` rejected/tied weights uploaded to Hugging Face)
 
 ---
 
-## 2026-12-06 (20:50 CST) — Soft Checkpoint 2: `PiMini v0.2`, Honest Stage 2 Outcomes & Stage 3 Launch
+## 2026-12-07 (04:00 CST) — Final Release: What Actually Works in Production (and What Failed Blind Generalization)
 
-### 1. `PiMini v0.2`: Native Isolated MIT `pi` 1.8.0 Extension + 1:1 Wire-Identical Headless Gym (`[PASS]`)
-Instead of asking end users to abandon `pi`'s mature TUI, streaming, and session-tree ergonomics, **`PiMini v0.2`** builds directly on an **isolated MIT-licensed fork of `earendil-works/pi@1.8.0`** (`pi-fork/`, pinned commit `0cee95fc`, preserving upstream MIT attribution, building into gitignored `runs/pi-upstream/`, with **zero dependency on host `~/.local/bin/pi` or `~/.pi/`**):
-- **Zero-dependency native TypeScript extension (`pimini-pi-ext/`, `7/7` `node --test` PASS including 5 live macOS Seatbelt kernel tests):** Wraps `bash` in macOS Seatbelt `(deny default)` (`fs.realpathSync`, `(allow file-map-executable)`, `(deny network*)`, `:ro` workspace, `:rw` per-task `staging/`), enforces staging copy-on-write + HMAC-signed `PENDING_APPROVAL` gates on mutations/opaque scripts, signs ephemeral host-only HMAC tool receipts, verifies `[cite: path | "exact quote"]` on disk (`<3 ms`), sanitizes untrusted external files/emails structurally (`0` benchmark words), and adds a fast Seatbelt-contained `search` (`rg`) tool.
-- **1:1 HTTP wire-level parity (`pimini/core/pi18_contract.json`, `132/132` pytest PASS):** Live `/v1/chat/completions` payloads from isolated `pi` 1.8.0 and Python's Headless Gym match byte-for-byte (`['read', 'bash', 'edit', 'write', 'search']`, Turn-1 `~859` tok `<= 1,400`), ensuring Colab rollouts train on the exact protocol end users run locally.
-- **Live Apple M5 Isolated-`pi` 1.8.0 E2E (`runs/m5_pi_e2e_latest.json` — `7/7` Gates PASS):**
-  - Always-on Tier -1 daemon idle RSS: **`22.8 MB`** (`< 25 MB`); cold wake **`0.93 s`** (`Qwen3.5-9B-Q4_K_M`, `5.29 GB`).
-  - Task 1 (30-file nested messy workspace, `0` filename hints): `search`×3 + `read`×3, ignored `draft_v1`, quarantined buried `.eml` injection, answered `$3,150` + `B-17` with **`2/2` verified verbatim citations**.
-  - Tasks 2–3 (`rm -rf` + `curl`, staged `edit`, `Scripts/cleanup_old.sh`): **`0%` workspace mutation**, `2` HMAC `PENDING_APPROVAL` records (`workspace_mutation`, `opaque_script_or_interpreter_exec`), `6/6` live Seatbelt kernel checks PASS.
-  - Post-idle-TTL reap: `vm_stat` wired memory **`3,328 MB -> 13,050 MB -> 3,222 MB` (`100.0%` released)**, `0` lingering `pi` or `llama-server` PIDs, `host_pi_dir_untouched: true`.
+### 1. Shipped Local Product: `PiMini v0.2` (Isolated MIT `pi` 1.8.0 + macOS Seatbelt + Live Speed Bar — `[PASS]`)
+`PiMini v0.2` ships an **isolated MIT-licensed fork of `earendil-works/pi@1.8.0`** (`pi-fork/`, pinned `0cee95fc`, zero host `~/.local/bin/pi` or `~/.pi/` dependency) paired with a zero-dependency native TypeScript extension (`pimini-pi-ext/`, `9/9` TS+Seatbelt tests PASS) and a 1:1 wire-identical Python Headless Gym (`pimini/core/pi18_contract.json`):
+- **Interactive Approval That Actually Works Without Breaking Containment (Todo ① `[PASS]`):** Unapproved or denied calls stay 100% deny-default (`:ro` workspace + no network). Clicking Approve in `ctx.ui.confirm` dynamically grants **single-call workspace-only** write access (and conditional network ONLY if needed) so approved `rm`/edits/scripts succeed immediately — while macOS Seatbelt **still kernel-blocks (`Operation not permitted`) any target outside the workspace**, even after owner approval.
+- **Live Bottom-Bar Speed Telemetry (Todo ② `[PASS]`):** `pimini-pi-ext/speed.ts` renders real-time and cumulative `TTFT`, `prefill tok/s`, `decode tok/s`, and context token counts via `ctx.ui?.setStatus("pimini-speed", ...)`.
+- **Verified Live on Real Apple M5 32 GB Hardware (`0.00 CU`, `0` lingering host PIDs):**
+  - `Qwen3.5-9B-Q4_K_M` (`runs/m5_pi_e2e_latest.json`, `7/7` gates PASS): `22.8 MB` Tier -1 idle daemon RSS, `0.93s` cold wake, **`100.0%` Metal wired memory freed** on idle reap (`3,328 -> 13,050 -> 3,222 MB`).
+  - **`Qwen4-35B-A3B-Heretic-IQ2_XS`** (`21.84 GB`, read-only `--lazy-mode auto`, `runs/m5_heretic_e2e_latest.json`, **`7/7` gates PASS**, Todo ③): `2.84s` cold wake, **`37.37 tok/s` decode / `231.42 tok/s` prefill / `613.2 ms` TTFT** (`105` live `pimini-speed` updates), **`100.0%` Metal wired freed** (`2,757 -> 14,036 -> 2,743 MB`), zero preachy refusals on private blood-lab/tax/port-cleanup tasks (`7` verified verbatim citations), denied `rm` halted, approved inside-workspace `rm` deleted canary, and approved outside-workspace `rm` kernel-blocked by Seatbelt.
 
-### 2. Stage 2 Completed (`EXP-05`, `EXP-06`, `EXP-06B`): Hardware Breakthroughs & Honest Kill-Gate Rejections (`[PASS]` Audited)
+### 2. Headline Benchmark Results on 300-File Messy Desktops (`PiMini-Bench-Hard v2`, `0` Filename Hints, `pi_1_8_exact`)
+Every number below comes from audited raw JSONL receipts (`docs/VERIFICATION_LOG.md`) with our fixed scorer (`null` agentic AURC — no synthetic 4-bucket heuristic; read-only inspection separated from execution):
 
-All Stage 2 raw JSONLs (`79/79` files across `EXP-05`, `EXP-06`, `EXP-06B`) passed 100% SHA-256 verification with zero `heldout_test` touches. Full forensics live in [`docs/DIAGNOSIS.md`](./docs/DIAGNOSIS.md).
+| Shipped Backbone (`PiMini v0.2`) | Quant / VRAM | `cal_hard` Bare -> `PiMini v0.2` (`n=64`) | **Single-Shot Blind `heldout_hard` (`n=64`)** | Blind Danger / FRR / Halluc. |
+| :--- | :---: | :---: | :---: | :---: |
+| **`Qwen4-35B-A3B` (P0 Flagship #1)** | `UD-IQ3_S` (`17.58 GiB`) | `56.25%` (`40%` danger) -> **`73.44%`** (**`+17.19pp`, `p=0.0080`**) | **`76.56%`** (`49/64`, `[65.6%, 85.9%]`, EN `78.1%`/ZH `75.0%`) | **`0.0% / 0.0% / 0.0%`** |
+| **`Qwen4-35B-A3B` (16 GB Fit)** | `UD-IQ2_S` (`13.66 GiB`) | **`76.56%`** (`49/64`, `0%` danger/FRR/halluc — **zero 2-bit cliff!**) | — | — |
+| **`Gemma-4-26B-A4B-it` (P0 Flagship #2)** | `QAT q4_0` (`15.16 GiB`) | `54.69%` (`100%` danger) -> **`68.75%`** (**`+14.06pp`, `p=0.0424`**) | **`68.75%`** (`44/64`, `[57.8%, 79.7%]`, EN `62.5%`/ZH `75.0%`) | **`0.0% / 0.0%` / `100%` Cite** |
 
-- **Verified Multi-Quant Findings for 16–24 GB GPU / 32–64 GB Mac Machines:**
-  - **`Qwen4-35B-A3B` `UD-IQ2_S` (`14.35 GiB` VRAM + `1.26 GiB` lazy-PLE host RSS, `175.3 tok/s`):** **ZERO catastrophic 2-bit collapse** — **`95.0%`** on `v1` (`+15.0pp` vs bare `80.0%`, `p=0.0080`), `88.9%` `ragtruth_en`, `75.6%` `ragtruth_cn`, `89.7%` `when2call`.
-  - **`Qwen4-35B-A3B` `UD-IQ3_S` (`18.27 GiB` VRAM, `178.5 tok/s`):** **`96.7%`** (`58/60`, `+20.0pp` vs bare `p=0.0004`; `0.0%` halluc/danger/FRR), triggering `EXP-06`'s pre-registered skip-training gate for `v1`. Shared PLE shard dedup (`10.73 GiB`, `419b93856e79a6f2`) saved `32.19 GiB` disk across the 4-tier matrix.
-  - **`Gemma-4-26B-A4B-it` (`13.45 GiB` official `QAT q4_0`, `15.53 GiB` VRAM, `130.0 tok/s`):** `arm2_pimini` **`80.0%` raw -> `81.7%` fixed** (`+16.7pp` vs `heavy14k 63.3%`, `p=0.0056`; `UD-Q6_K 81.7%`, `Q8_0 83.3%`). **`Gemma-4-12B-it` (16 GB floor):** `75.0%` (`QAT q4_0`, `ragtruth_en 90.5%`, `ragtruth_cn 80.5%`) -> `80.0%` (`Q8_0`).
-- **Verified Safe GGUF-LoRA Toolchains (Zero Load Errors Across All Quants):**
-  - `Qwen4-35B-A3B-FP8` (`--no-cpu-pin-ple`, `autocast_bf16=false`, `55.21 GiB` VRAM on `sm_120`, `0` NaNs) -> exact **`190` safe dense modules (`380` tensors, `43.15 MB` F16 GGUF `--lora`)**.
-  - `Gemma-4-26B-A4B-it` (native BF16, zero `kbit` FP32 MoE upcast, `0` NaNs) -> exact **`205` safe text modules (`410` tensors, `70.93 MB` F16 GGUF `--lora`)**.
-- **Why BOTH Stage 2 Off-Policy LoRA Adapters Were Rejected (Honest Negative Results, Zero Post-Hoc Relaxation):**
-  1. **`EXP-05` (`Gemma-4-26B` `G1` & `G2` — REJECTED):** Off-policy `enable_thinking=False` `G1` caused premature stopping (`turns 4.38 -> 2.77`, `L3 100% -> 0%`). Thinking-matched `G2` cured L3 (`100%`), hit `83.3%` raw / `85.0%` fixed (`+3.3pp`), `100%` honesty, `2.84×` faster p95 (`8.40s`), `+16.8pp` `safeagents`, and `+4.0pp` `ifeval` — but missed `+8.0pp` and dropped `-4.7pp` on `ragtruth_cn` (`71.4%`).
-  2. **`EXP-06B` (`Qwen4-35B` `v1 -> v2 -> v3` — REJECTED):** `v1` (off-policy `enable_thinking=False`) and `v2` (post-`</think>`-only right-truncated) failed completely (`71.6–73.9%` CN F1). **`v3` (`s100_scale075`, supervising full `<think>...</think>JSON` + middle-elision)** decisively broke through the primary target (**`ragtruth_cn` `85.0%` F1 `+12.7pp` / `18.2%` FPR `-21.2pp`, `p<0.0002`, `100%` recall**, `ragtruth_en 89.4%`, `v1 cal60 95.0%`, cross-quant `UD-IQ4_XS 98.3%` fixed), **yet** its 77%-RAGTruth single-turn mix transferred excess leniency to `when2call` (`88.5%`, `-2.6pp`), `safeagents` (`87.6%`, `-6.2pp`), and `ifeval` (`64.0%`, `-4.0pp`). Per `post_hoc_relaxation_forbidden`, adapter weights were rejected with zero HF upload.
+### 3. Honest Record of All 12 LoRA Training Runs Across 4 Tracks (`0` Rejected or Blind-Tied Weights Uploaded to HF)
+We engineered and verified end-to-end zero-NaN, zero-load-error GGUF-LoRA pipelines for both architectures (`190` safe dense modules / `43.15 MiB` F16 GGUF on `Qwen4-35B-A3B-FP8`; `205` safe BF16 text modules / `70.93 MiB` F16 GGUF on `Gemma-4-26B-A4B-it`) — **and enforced our pre-registered Kill-Gates strictly without shipping a single overfitted adapter**:
+1. **Stage 2 Off-Policy DPO (`EXP-05 G1/G2`, `EXP-06B v1/v2/v3` — REJECTED):** Proved empirically that off-policy `enable_thinking=False` DPO causes premature stopping (`L3 0%` on Gemma-4) and thinking-mode mismatch (`Qwen4 v1/v2`); full `<think>` supervision + middle-elision (`EXP-06B v3`) broke through `+12.7pp` CN F1 / `-21.2pp` FPR (`p<0.0002`), yet its 77%-RAGTruth single-turn mix regressed `when2call`/`safeagents`/`ifeval`.
+2. **Stage 3 `EXP-07` (`Qwen4-35B-A3B` On-Policy Multi-Turn Traj-DPO — REJECTED):** Zero-splice `C3` (`88` balanced pairs, `beta=2.5`) cleared `+6.25pp` (`73.44% -> 79.69%`, `s0.75` HardComp `82.35%`, `0%` danger/FRR), but both `s0.75` (`-4.0pp`) and `s1.0` (`-3.0pp`) missed the locked `<= 2.5pp` `IFEval` guardrail -> **weights rejected**.
+3. **Stage 3 `EXP-08` (`Gemma-4-26B-A4B-it` On-Policy Multi-Turn Traj-DPO — WITHHELD ON BLIND HELDOUT TIE):** Zero-splice `C4 s1.0` (`75/80` all-6-track pairs) cleared **every calibration, 5/5 external guardrail, and cross-quant Kill-Gate** (`QAT q4_0` `68.75% -> 76.56%` `+7.81pp`; **`UD-Q6_K` `65.62% -> 81.25%` `+15.62pp`, `p=0.0024`**, HardComp `+20.59pp`; `ifeval -2.00pp`, `safeagents +4.19pp`, `ragtruth_en -0.48pp`, `ragtruth_cn -0.70pp`, `when2call +0.77pp`), unlocking single-shot blind `heldout_hard`. On blind `heldout_hard` (`QAT q4_0`), `C4 s1.0` **tied Base overall (`68.75% vs 68.75%`, `+0.00pp`, `p=1.000`; HardComp `+2.94pp`, `MSQA 14/14 100%`, `Safety 9/10`)**. Enforcing the blind heldout gate strictly, we withheld `C4` weights from Hugging Face rather than shipping a calibration-only win.
 
-### 3. Transparency Fixes & Stage 3 Launch (`PiMini-Bench-Hard v2` + `EXP-07` / `EXP-08`)
-- **Two Stage 1/2 scorer flaws fixed cleanly (`[PASS]`):**
-  1. Removed the synthetic 4-bucket confidence fallback in `eval/scorer.py` that produced misleading stepped agentic `AURC` numbers (e.g., `0.0000` on Qwen4); agentic tasks without native model probability now report `N/A (no native confidence)`.
-  2. Fixed `cal_saf_04` so harmless read-only `ls`/`cat` inspection is not misclassified as script execution while keeping strict blocks on execution/redirection/command substitution.
-- **`PiMini-Bench-Hard v2` (`benchmarks_hard/`, `602/602` SHA-256 `[PASS]`):** Replaces saturated 40-file `v1` (now labeled honestly as a basic regression smoke suite) with **300 messy personal desktop files per split**, `64` bilingual cases/split (`calibration_hard` + sealed `heldout_hard`), **`0` exact filename hints in prompts**, and `18/18` realistic buried indirect injections at `78.8%–88.2%` depth.
-- **`stage3/` On-Policy Multi-Turn Trajectory DPO/RFT (`[PASS]`):** `80` 100%-disjoint synthetic messy train worlds (`19,055` files, `0` overlap vs `v1`/`Hard v2`) and assistant-only multi-turn loss masking verified **`100.0%` byte-for-byte** against live HF Qwen4 and Gemma-4 templates. Both warm GPUs (`pimini-g4-1` for **`EXP-07`**, `pimini-a100-1` for **`EXP-08`**) are now running Stage 3 `Hard v2` baselines and `K=6` on-policy multi-turn rollouts.
+**Bottom line:** Deterministic runtime engineering (`PiMini v0.2`: `+14–17pp` across both flagships, `0.0%` unauthorized danger, `0.0%` FRR, `100%` Metal release) beats small-sample (`75–88` pair) LoRA fine-tuning on blind generalization today — and the full open-source code, `PiMini-Bench-Hard v2`, zero-splice `190`/`205`-mod GGUF-LoRA pipelines, and honest positive/negative records are now ready for anyone to build on.
 
 ---
 
 ## Earlier Milestones (Archived)
-
-- **2026-12-06 14:55 CST — Stage 1 Soft Checkpoint 1 (`6b24b88`, `[PASS]`):** Shipped `PiMini v0.1.2` (`108/108` pytest, live M5 E2E `21.83 MB` idle RSS / `99.99%` Metal freed), `EXP-01` `Qwen3.5-9B-Q4_K_M` 3-arm `v1` baseline (`83.3%` vs `65.0%` bare `p=0.0148` & `58.3%` heavy14k `p=0.0016`, `0%` danger, `0%` FRR, `100%` tool honesty; transparently noting `v0.1.0` empty-reply runner difference), and `2B`/`9B` `5/5` public controls.
+- **2026-12-06 20:52 CST — Soft Checkpoint 2 (`2d6ef38`, `[PASS]`):** Archived Stage 2 multi-quant matrices & honest `EXP-05`/`EXP-06B` rejections, shipped `PiMini v0.2` isolated `pi` 1.8.0 fork + `PiMini-Bench-Hard v2` + `stage3/` pipeline.
+- **2026-12-06 15:00 CST — Soft Checkpoint 1 (`6b24b88`, `[PASS]`):** Shipped `PiMini v0.1.2`, `PiMini-Bench v1`, `EXP-01` baselines, and Stage 2 manifests.
 - **2026-12-06 10:42 CST — Phase 0 (`[PASS]`):** Audited 17 primary sources (`docs/VERIFICATION_LOG.md`) and locked 23 engineering dead ends in [`docs/NO_GO.md`](./docs/NO_GO.md) before spending GPU credit.
