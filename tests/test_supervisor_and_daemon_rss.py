@@ -239,3 +239,98 @@ def test_llama_supervisor_reaps_backend_on_terminal_close_sighup_and_sigkill(
     finally:
         if parent.poll() is None:
             parent.kill()
+
+
+def test_llama_supervisor_compact_kv_single_slot_and_cli_flags(work_root: Path) -> None:
+    from pimini.cli import build_parser
+    from pimini.supervisor.pi_mgr import PiSessionSupervisor, PiSupervisorConfig
+
+    fake_bin = work_root / "fake-llama.sh"
+    fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    os.chmod(fake_bin, 0o755)
+    dummy_model = work_root / "m.gguf"
+    dummy_model.write_bytes(b"GGUF")
+
+    # Verify LlamaServerConfig & build_command defaults: 128k ctx, -np 1, q4_0 KV, FA on, 4 checkpoints@8192, 1024 MiB RAM.
+    cfg = LlamaServerConfig(model_path=str(dummy_model), binary=str(fake_bin))
+    assert cfg.ctx_size == 131072
+    assert cfg.n_parallel == 1
+    assert cfg.cache_type_k == "q4_0"
+    assert cfg.cache_type_v == "q4_0"
+    assert cfg.cache_ram_mib == 1024
+    assert cfg.ctx_checkpoints == 4
+    assert cfg.checkpoint_min_step == 8192
+
+    sup = LlamaSupervisor(cfg, state_dir=work_root / "st_def")
+    argv = sup.build_command()
+    pairs = list(zip(argv, argv[1:]))
+    assert ("-c", "131072") in pairs
+    assert ("-np", "1") in pairs
+    assert ("-fa", "on") in pairs
+    assert ("-ctk", "q4_0") in pairs
+    assert ("-ctv", "q4_0") in pairs
+    assert ("--cache-ram", "1024") in pairs
+    assert ("--ctx-checkpoints", "4") in pairs
+    assert ("--checkpoint-min-step", "8192") in pairs
+    assert "--no-reasoning-preserve" not in argv
+
+    with pytest.raises(ValueError, match="n_parallel"):
+        LlamaServerConfig(model_path="m.gguf", n_parallel=0)
+    with pytest.raises(ValueError, match="cache_ram_mib"):
+        LlamaServerConfig(model_path="m.gguf", cache_ram_mib=-1)
+
+    # Verify CLI parsing for both `pi` and `daemon` including short aliases (-np, -ctk, -ctv) and -p compatibility.
+    parser = build_parser()
+    pi_def = parser.parse_args(["pi"])
+    assert pi_def.ctx_size == 131072
+    assert pi_def.parallel == 1
+    assert pi_def.cache_type_k == "q4_0"
+    assert pi_def.cache_type_v == "q4_0"
+    assert pi_def.cache_ram == 1024
+
+    pi_custom = parser.parse_args(
+        ["pi", "-p", "hi", "--ctx-size", "262144", "-np", "2", "-ctk", "q8_0", "-ctv", "q4_1", "--cache-ram", "2048"]
+    )
+    assert pi_custom.prompt == "hi"
+    assert pi_custom.ctx_size == 262144
+    assert pi_custom.parallel == 2
+    assert pi_custom.cache_type_k == "q8_0"
+    assert pi_custom.cache_type_v == "q4_1"
+    assert pi_custom.cache_ram == 2048
+
+    dm_custom = parser.parse_args(
+        ["daemon", "--ctx-size", "65536", "--parallel", "1", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0", "--cache-ram", "512"]
+    )
+    assert dm_custom.ctx_size == 65536
+    assert dm_custom.parallel == 1
+    assert dm_custom.cache_type_k == "q8_0"
+    assert dm_custom.cache_type_v == "q8_0"
+    assert dm_custom.cache_ram == 512
+
+    # Verify PiSessionSupervisor propagates cache & single-slot settings cleanly to owned LlamaSupervisor.
+    ws = work_root / "ws_pi"
+    ws.mkdir()
+    pi_sup = PiSessionSupervisor(
+        PiSupervisorConfig(
+            workspace_dir=ws,
+            state_dir=work_root / "st_pi",
+            model_path=str(dummy_model),
+            llama_bin=str(fake_bin),
+            ctx_size=262144,
+            n_parallel=1,
+            cache_type_k="q4_1",
+            cache_type_v="q4_0",
+            cache_ram_mib=512,
+        )
+    )
+    assert pi_sup._llama is not None
+    pi_argv = pi_sup._llama.build_command()
+    pi_pairs = list(zip(pi_argv, pi_argv[1:]))
+    assert ("-c", "262144") in pi_pairs
+    assert ("-np", "1") in pi_pairs
+    assert ("-ctk", "q4_1") in pi_pairs
+    assert ("-ctv", "q4_0") in pi_pairs
+    assert ("--cache-ram", "512") in pi_pairs
+    assert ("--ctx-checkpoints", "4") in pi_pairs
+    assert ("--checkpoint-min-step", "8192") in pi_pairs
+

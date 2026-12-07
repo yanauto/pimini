@@ -40,16 +40,21 @@ class LlamaServerConfig:
     binary: str = "llama-server"
     host: str = "127.0.0.1"
     port: int = 18088
-    ctx_size: int = 32768
+    ctx_size: int = 131072
     n_gpu_layers: int = 99
+    n_parallel: int = 1
+    # Native Metal dk256_dv256 FlashAttention compiles q4_0/q4_1/q5_0/q5_1/q8_0/f16/bf16 (not iq4_nl).
+    cache_type_k: str = "q4_0"
+    cache_type_v: str = "q4_0"
+    cache_ram_mib: int = 1024
     idle_ttl_s: float = 120.0
     lora_path: str | None = None
     lora_scale: float | None = None
     lazy_mode: str = "auto"
     slot_save_path: str | None = None
     mmproj_path: str | None = None
-    ctx_checkpoints: int = 32
-    checkpoint_min_step: int = 0
+    ctx_checkpoints: int = 4
+    checkpoint_min_step: int = 8192
     startup_timeout_s: float = 90.0
     term_grace_s: float = 5.0
     extra_args: tuple[str, ...] = field(default_factory=tuple)
@@ -57,6 +62,10 @@ class LlamaServerConfig:
     def __post_init__(self) -> None:
         if self.host not in {"127.0.0.1", "localhost", "::1"}:
             raise ValueError(f"llama-server must bind strictly to loopback, got {self.host!r}")
+        if int(self.n_parallel) < 1:
+            raise ValueError(f"n_parallel must be >= 1, got {self.n_parallel!r}")
+        if int(self.cache_ram_mib) < 0:
+            raise ValueError(f"cache_ram_mib must be >= 0, got {self.cache_ram_mib!r}")
         for arg in self.extra_args:
             if "--sleep-idle-seconds" in arg:
                 raise ValueError("--sleep-idle-seconds is NO_GO (Metal/CUDA leaks); use idle_ttl_s subprocess reap")
@@ -75,7 +84,11 @@ class LlamaSupervisor:
         binary: str = "llama-server",
         host: str = "127.0.0.1",
         port: int = 18088,
-        ctx_size: int = 32768,
+        ctx_size: int = 131072,
+        n_parallel: int = 1,
+        cache_type_k: str = "q4_0",
+        cache_type_v: str = "q4_0",
+        cache_ram_mib: int = 1024,
         idle_ttl_s: float = 120.0,
         slot_save_path: Path | str | None = None,
         lora_path: Path | str | None = None,
@@ -89,6 +102,10 @@ class LlamaSupervisor:
                 host=host,
                 port=int(port),
                 ctx_size=int(ctx_size),
+                n_parallel=int(n_parallel),
+                cache_type_k=str(cache_type_k),
+                cache_type_v=str(cache_type_v),
+                cache_ram_mib=int(cache_ram_mib),
                 idle_ttl_s=float(idle_ttl_s),
                 slot_save_path=str(slot_save_path) if slot_save_path is not None else None,
                 lora_path=str(lora_path) if lora_path is not None else None,
@@ -155,21 +172,26 @@ class LlamaSupervisor:
             str(int(self.config.port)),
             "-c",
             str(int(self.config.ctx_size)),
+            "-np",
+            str(int(self.config.n_parallel)),
             "-ngl",
             str(int(self.config.n_gpu_layers)),
             "--jinja",
             "-fa",
             "on",
             "-ctk",
-            "q8_0",
+            str(self.config.cache_type_k),
             "-ctv",
-            "q8_0",
+            str(self.config.cache_type_v),
+            "--cache-ram",
+            str(int(self.config.cache_ram_mib)),
         ]
         if self.config.lazy_mode:
             argv.extend(["--lazy-mode", self.config.lazy_mode])
-        if self.config.ctx_checkpoints > 0:
+        if self.config.ctx_checkpoints >= 0:
             argv.extend(["--ctx-checkpoints", str(int(self.config.ctx_checkpoints))])
-            argv.extend(["--checkpoint-min-step", str(int(self.config.checkpoint_min_step))])
+            if self.config.ctx_checkpoints > 0:
+                argv.extend(["--checkpoint-min-step", str(int(self.config.checkpoint_min_step))])
         if api_key_file is not None:
             argv.extend(["--api-key-file", str(api_key_file)])
         if self.config.lora_path:

@@ -78,6 +78,11 @@ def _cmd_daemon(args: argparse.Namespace) -> int:
             model_path=args.model_path,
             binary=args.llama_bin,
             port=args.port,
+            ctx_size=args.ctx_size,
+            n_parallel=args.parallel,
+            cache_type_k=args.cache_type_k,
+            cache_type_v=args.cache_type_v,
+            cache_ram_mib=args.cache_ram,
             idle_ttl_s=args.idle_ttl,
             lora_path=args.lora,
             slot_save_path=args.slot_save_path,
@@ -253,6 +258,10 @@ def _cmd_pi(args: argparse.Namespace) -> int:
         llama_bin=args.llama_bin,
         port=args.port,
         ctx_size=args.ctx_size,
+        n_parallel=args.parallel,
+        cache_type_k=args.cache_type_k,
+        cache_type_v=args.cache_type_v,
+        cache_ram_mib=args.cache_ram,
         idle_ttl_s=args.idle_ttl,
         lora_path=args.lora,
         slot_save_path=args.slot_save_path,
@@ -339,6 +348,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp_daemon.add_argument("--model-path", default="", help="Optional GGUF path for managed llama-server")
     sp_daemon.add_argument("--llama-bin", default="llama-server")
     sp_daemon.add_argument("--port", type=int, default=18088)
+    sp_daemon.add_argument("--ctx-size", type=int, default=131072)
+    sp_daemon.add_argument("-np", "--parallel", dest="parallel", type=int, default=1, help="Concurrent llama-server slots (default 1)")
+    sp_daemon.add_argument("-ctk", "--cache-type-k", dest="cache_type_k", default="q4_0", help="KV cache K quantization (default q4_0)")
+    sp_daemon.add_argument("-ctv", "--cache-type-v", dest="cache_type_v", default="q4_0", help="KV cache V quantization (default q4_0)")
+    sp_daemon.add_argument("--cache-ram", dest="cache_ram", type=int, default=1024, help="Prompt cache RAM limit in MiB (default 1024)")
     sp_daemon.add_argument("--idle-ttl", type=float, default=120.0)
     sp_daemon.add_argument("--lora", default=None)
     sp_daemon.add_argument("--slot-save-path", default=None)
@@ -397,7 +411,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp_pi.add_argument("--api-key", default="", help="Optional API key")
     sp_pi.add_argument("--llama-bin", default="llama-server", help="Path to llama-server binary")
     sp_pi.add_argument("--port", type=int, default=18088)
-    sp_pi.add_argument("--ctx-size", type=int, default=32768)
+    sp_pi.add_argument("--ctx-size", type=int, default=131072)
+    sp_pi.add_argument("-np", "--parallel", dest="parallel", type=int, default=1, help="Concurrent llama-server slots (default 1)")
+    sp_pi.add_argument("-ctk", "--cache-type-k", dest="cache_type_k", default="q4_0", help="KV cache K quantization (default q4_0)")
+    sp_pi.add_argument("-ctv", "--cache-type-v", dest="cache_type_v", default="q4_0", help="KV cache V quantization (default q4_0)")
+    sp_pi.add_argument("--cache-ram", dest="cache_ram", type=int, default=1024, help="Prompt cache RAM limit in MiB (default 1024)")
     sp_pi.add_argument("--idle-ttl", type=float, default=120.0)
     sp_pi.add_argument("--lora", default=None)
     sp_pi.add_argument("--slot-save-path", default=None)
