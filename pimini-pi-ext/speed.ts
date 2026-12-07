@@ -167,9 +167,12 @@ export class SpeedTelemetry {
 		}
 
 		const ttftSec = Math.max(0, (this.firstTokenMs - this.reqStartMs) / 1000);
+		const totalOut = this.cumulativeOutputTokens + estTotal;
+		const totalSec = Math.max(0.05, this.cumulativeDecodeMs / 1000 + genSec);
+		const avgTps = totalOut / totalSec;
 		const text =
 			paint(ctx, "accent", `⚡ ~${formatRate(liveTps)} tok/s`) +
-			paint(ctx, "dim", ` · TTFT ${ttftSec.toFixed(1)}s · ~${formatCompactTokens(estTotal)} out${ctxTag}`);
+			paint(ctx, "dim", ` (均值 ${formatRate(avgTps)}) · TTFT ${ttftSec.toFixed(1)}s · ~${formatCompactTokens(estTotal)} out${ctxTag}`);
 		ctx.ui.setStatus(SPEED_STATUS_KEY, text);
 		return text;
 	}
@@ -288,12 +291,17 @@ export class SpeedTelemetry {
 		const clientPrefillTps = promptTokens > 0 && ttftMs >= 10 ? promptTokens / (ttftMs / 1000) : null;
 		const effectiveDecodeTps = this.serverTimings.predictedPerSec ?? clientDecodeTps;
 		const effectivePrefillTps = this.serverTimings.promptPerSec ?? clientPrefillTps;
+		const effectiveDecodeMs =
+			this.serverTimings.predictedMs ??
+			(this.serverTimings.predictedPerSec && this.serverTimings.predictedPerSec > 0
+				? (actualOut / this.serverTimings.predictedPerSec) * 1000
+				: decodeMs);
 
 		this.turns += 1;
 		this.cumulativePromptTokens += promptTokens;
 		this.cumulativeOutputTokens += actualOut;
-		this.cumulativeDecodeMs += decodeMs;
-		const cumDecodeTps = this.cumulativeDecodeMs > 0 ? this.cumulativeOutputTokens / (this.cumulativeDecodeMs / 1000) : null;
+		this.cumulativeDecodeMs += Math.max(1, effectiveDecodeMs);
+		const cumDecodeTps = this.cumulativeDecodeMs > 0 ? this.cumulativeOutputTokens / (this.cumulativeDecodeMs / 1000) : effectiveDecodeTps;
 
 		const ctxUsage = this.readContextUsage(ctx);
 		const contextTokens = ctxUsage.tokens ?? (promptTokens + actualOut > 0 ? promptTokens + actualOut : null);
@@ -313,15 +321,16 @@ export class SpeedTelemetry {
 					: `ctx ${formatCompactTokens(contextTokens)}`;
 			parts.push(ctxStr);
 		}
-		if (this.turns >= 2 && cumDecodeTps !== null) {
-			parts.push(`Σ ${this.turns}t ${formatCompactTokens(this.cumulativeOutputTokens)}out ${formatRate(cumDecodeTps)} tok/s`);
+		if (this.turns >= 2) {
+			parts.push(`Σ ${this.turns}t ${formatCompactTokens(this.cumulativeOutputTokens)}out`);
 		} else {
 			parts.push(`${formatCompactTokens(actualOut)} out`);
 		}
 
+		const avgLabel = cumDecodeTps !== null ? ` (均值 ${formatRate(cumDecodeTps)})` : "";
 		const statusText =
 			paint(ctx, "success", `✓ ${formatRate(effectiveDecodeTps)} tok/s`) +
-			paint(ctx, "dim", ` · ${parts.join(" · ")}`);
+			paint(ctx, "dim", `${avgLabel} · ${parts.join(" · ")}`);
 
 		if (ctx.hasUI && ctx.ui?.setStatus) {
 			ctx.ui.setStatus(SPEED_STATUS_KEY, statusText);
