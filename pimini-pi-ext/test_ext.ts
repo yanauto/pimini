@@ -504,7 +504,7 @@ test("SpeedTelemetry renders live TTFT, prefill tok/s, decode tok/s, context tok
 		now += 800;
 		tracker.onMessageUpdate({ assistantMessageEvent: { type: "thinking_delta", delta: "Planning search across files..." } }, ctx);
 		assert.ok(statuses.at(-1)?.text?.includes("TTFT 0.8s"));
-		assert.ok(statuses.at(-1)?.text?.includes("均值"));
+		assert.ok(statuses.at(-1)?.text?.includes("avg "));
 
 		now += 1000;
 		tracker.onMessageUpdate({ assistantMessageEvent: { type: "text_delta", delta: "Final verified answer with exact citations." } }, ctx);
@@ -537,7 +537,7 @@ test("SpeedTelemetry renders live TTFT, prefill tok/s, decode tok/s, context tok
 		assert.equal(m1.decode_tok_s, 48.6);
 		assert.equal(m1.context_tokens, 2450);
 		assert.ok(statuses.at(-1)?.text?.includes("48.6 tok/s"));
-		assert.ok(statuses.at(-1)?.text?.includes("(均值 48.6)"));
+		assert.ok(statuses.at(-1)?.text?.includes("(avg 48.6)"));
 		assert.ok(statuses.at(-1)?.text?.includes("pp 512.4 tok/s"));
 		assert.ok(statuses.at(-1)?.text?.includes("TTFT 0.80s"));
 		assert.ok(statuses.at(-1)?.text?.includes("ctx 2.45k/16.4k"));
@@ -564,7 +564,7 @@ test("SpeedTelemetry renders live TTFT, prefill tok/s, decode tok/s, context tok
 		assert.equal(m2.cumulative_prompt_tokens, 2800);
 		assert.ok(m2.prefill_tok_s !== null && m2.prefill_tok_s > 0);
 		assert.ok(statuses.at(-1)?.text?.includes("Σ 2t"));
-		assert.ok(statuses.at(-1)?.text?.includes("(均值 "));
+		assert.ok(statuses.at(-1)?.text?.includes("(avg "));
 
 		const logged = readFileSync(logPath, "utf8")
 			.trim()

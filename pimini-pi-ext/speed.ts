@@ -172,7 +172,7 @@ export class SpeedTelemetry {
 		const avgTps = totalOut / totalSec;
 		const text =
 			paint(ctx, "accent", `⚡ ~${formatRate(liveTps)} tok/s`) +
-			paint(ctx, "dim", ` (均值 ${formatRate(avgTps)}) · TTFT ${ttftSec.toFixed(1)}s · ~${formatCompactTokens(estTotal)} out${ctxTag}`);
+			paint(ctx, "dim", ` (avg ${formatRate(avgTps)}) · TTFT ${ttftSec.toFixed(1)}s · ~${formatCompactTokens(estTotal)} out${ctxTag}`);
 		ctx.ui.setStatus(SPEED_STATUS_KEY, text);
 		return text;
 	}
@@ -327,7 +327,7 @@ export class SpeedTelemetry {
 			parts.push(`${formatCompactTokens(actualOut)} out`);
 		}
 
-		const avgLabel = cumDecodeTps !== null ? ` (均值 ${formatRate(cumDecodeTps)})` : "";
+		const avgLabel = cumDecodeTps !== null ? ` (avg ${formatRate(cumDecodeTps)})` : "";
 		const statusText =
 			paint(ctx, "success", `✓ ${formatRate(effectiveDecodeTps)} tok/s`) +
 			paint(ctx, "dim", `${avgLabel} · ${parts.join(" · ")}`);
