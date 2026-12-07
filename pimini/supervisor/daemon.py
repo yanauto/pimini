@@ -162,9 +162,10 @@ class TierMinus1Daemon:
         self.state_dir = Path(config.state_dir)
         self.workspace_dir = Path(config.workspace_dir)
         self.events_dir = self.state_dir / "events"
+        self.routines_dir = self.state_dir / "routines"
         self.processed_dir = self.state_dir / "events_done"
         self.reports_dir = self.state_dir / "reports"
-        for d in (self.state_dir, self.events_dir, self.processed_dir, self.reports_dir):
+        for d in (self.state_dir, self.events_dir, self.routines_dir, self.processed_dir, self.reports_dir):
             d.mkdir(parents=True, exist_ok=True)
         self.status_path = self.state_dir / "daemon_status.json"
         self.pid_path = self.state_dir / "daemon.pid"
@@ -200,15 +201,25 @@ class TierMinus1Daemon:
             return {"status": "no_llm_configured", "event_id": event.get("id")}
         base_url, api_key, cold_s = self.supervisor.ensure_running()
         try:
-            res = run_task(
-                workspace_dir=Path(event.get("workspace_dir") or self.workspace_dir),
-                state_dir=self.state_dir,
-                prompt=str(event.get("prompt", "")),
-                llm_base_url=base_url,
-                model=str(event.get("model") or self.config.model),
-                api_key=api_key,
-                sandbox_mode=str(event.get("sandbox_mode") or self.config.sandbox_mode),
-            )
+            is_routine_ev = any(k in event for k in ("routine_id", "micro_prompt", "allowed_tools", "defaults"))
+            run_kwargs: dict[str, Any] = {
+                "workspace_dir": Path(event.get("workspace_dir") or self.workspace_dir),
+                "state_dir": self.state_dir,
+                "prompt": str(event.get("micro_prompt") or event.get("prompt", "")),
+                "llm_base_url": base_url,
+                "model": str(event.get("model") or self.config.model),
+                "api_key": api_key,
+                "sandbox_mode": str(event.get("sandbox_mode") or self.config.sandbox_mode),
+            }
+            if is_routine_ev:
+                from pimini.supervisor.routines import RoutineSpec, render_routine_system_prompt
+
+                spec = RoutineSpec.from_dict(event, fallback_id=str(event.get("id") or "routine"))
+                run_kwargs["prompt"] = spec.micro_prompt
+                run_kwargs["system_prompt_override"] = render_routine_system_prompt(spec)
+                run_kwargs["allowed_tools"] = list(spec.allowed_tools)
+                run_kwargs["enable_memory"] = any(t.startswith("memory_") for t in spec.allowed_tools)
+            res = run_task(**run_kwargs)
             self.supervisor.touch()
             out = res.to_dict()
             out["cold_start_s"] = cold_s
@@ -253,14 +264,33 @@ class TierMinus1Daemon:
         periodic_runs = self._load_periodic_state()
         executed: list[dict[str, Any]] = []
 
+        pending_items: list[tuple[Path, dict[str, Any], bool]] = []
         for ev_file in sorted(self.events_dir.glob("*.json")):
             try:
                 ev = json.loads(ev_file.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
                 continue
-            if not isinstance(ev, dict):
-                continue
+            if isinstance(ev, dict):
+                pending_items.append((ev_file, ev, False))
 
+        routine_files = sorted(self.routines_dir.glob("*.json")) if self.routines_dir.is_dir() else []
+        if routine_files:
+            from pimini.supervisor.routines import RoutineSpec
+
+            for r_file in routine_files:
+                try:
+                    raw_r = json.loads(r_file.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    continue
+                if not isinstance(raw_r, dict) or raw_r.get("enabled") is False:
+                    continue
+                try:
+                    spec = RoutineSpec.from_dict(raw_r, fallback_id=r_file.stem)
+                except ValueError:
+                    continue
+                pending_items.append((r_file, spec.to_periodic_event(), True))
+
+        for ev_file, ev, from_routines_dir in pending_items:
             kind = str(ev.get("kind", "immediate")).lower()
             urgent = bool(ev.get("urgent", kind == "immediate"))
             ev_id = str(ev.get("id") or ev_file.stem)
@@ -292,21 +322,36 @@ class TierMinus1Daemon:
                     if kind == "periodic":
                         periodic_runs[ev_id] = now_ts
                         self._save_periodic_state(periodic_runs)
-                    else:
+                    elif not from_routines_dir:
                         ev_file.rename(self.processed_dir / f"{ev_file.stem}.skipped.json")
                     continue
 
             executor = self.task_executor or self._default_execute
             result = executor(ev)
             self._processed_count += 1
-            executed.append({"event_id": ev_id, "kind": kind, "result": result})
+
+            telemetry: dict[str, Any] | None = None
+            routine_id = str(ev.get("routine_id") or (ev_id if from_routines_dir else "")).strip()
+            if routine_id:
+                from pimini.supervisor.routines import record_routine_telemetry
+
+                res_dict = result if isinstance(result, dict) else {"final_text": str(result)}
+                telemetry = record_routine_telemetry(self.state_dir, routine_id, res_dict)
+
+            exec_entry: dict[str, Any] = {"event_id": ev_id, "kind": kind, "result": result}
+            if telemetry is not None:
+                exec_entry["telemetry"] = telemetry
+            executed.append(exec_entry)
 
             out_receipt = self.processed_dir / f"{ev_id}.{int(now_ts)}.result.json"
+            receipt_payload: dict[str, Any] = {"event": ev, "result": result, "finished_at_cst": iso_cst()}
+            if telemetry is not None:
+                receipt_payload["telemetry"] = telemetry
             out_receipt.write_text(
-                json.dumps({"event": ev, "result": result, "finished_at_cst": iso_cst()}, ensure_ascii=False, indent=2),
+                json.dumps(receipt_payload, ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
-            if kind == "periodic":
+            if kind == "periodic" or from_routines_dir:
                 periodic_runs[ev_id] = now_ts
                 self._save_periodic_state(periodic_runs)
             else:

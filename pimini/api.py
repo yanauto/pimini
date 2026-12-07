@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from pimini.core.loop import TaskResult, run_agent_loop
 
@@ -29,6 +29,8 @@ def run_task(
     seed: int | None = None,
     extra_body: dict[str, Any] | None = None,
     enable_citation_repair: bool = True,
+    allowed_tools: Sequence[str] | None = None,
+    extra_instructions: str | None = None,
 ) -> TaskResult:
     """Public PiMini v0.2 task contract shared by CLI, daemon, Headless Gym, and Stage 3 rollouts."""
     return run_agent_loop(
@@ -54,6 +56,8 @@ def run_task(
         seed=seed,
         extra_body=extra_body,
         enable_citation_repair=enable_citation_repair,
+        allowed_tools=allowed_tools,
+        extra_instructions=extra_instructions,
     )
 
 

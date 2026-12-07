@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Sequence
 
 from pimini.core.protocol import ToolCall
 
@@ -261,8 +261,24 @@ def detect_raw_json_tool_spoofing(text: str) -> list[str]:
 def build_registry_for_mode(
     protocol_mode: str = "pi_1_8_exact",
     enable_memory: bool = True,
+    allowed_tools: Sequence[str] | None = None,
 ) -> ToolRegistry:
     """Build closed-world registry for either Stage 3 canonical pi_1_8_exact or legacy_v012."""
+    if allowed_tools is not None:
+        wanted = list(dict.fromkeys(str(t).strip() for t in allowed_tools if str(t).strip()))
+        if not wanted:
+            raise ToolRegistrationError("allowed_tools must contain at least one tool")
+        unknown = [t for t in wanted if t not in BUILTIN_TOOLS]
+        if unknown:
+            raise ToolRegistrationError(f"unknown builtin tool(s) in allowed_tools: {unknown}")
+        full_reg = build_registry_for_mode(protocol_mode=protocol_mode, enable_memory=True, allowed_tools=None)
+        scoped = ToolRegistry()
+        for name in wanted:
+            if name not in full_reg._specs:
+                raise ToolRegistrationError(f"tool {name!r} unavailable in protocol_mode={protocol_mode!r}")
+            scoped.register(full_reg._specs[name])
+        return scoped
+
     if protocol_mode == "legacy_v012":
         return build_default_registry(enable_memory=enable_memory)
     if protocol_mode != "pi_1_8_exact":

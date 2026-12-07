@@ -7,7 +7,7 @@ import secrets
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from pimini.core.contract import render_pi18_system_prompt
 from pimini.core.durable import DurableStore
@@ -170,6 +170,8 @@ def run_agent_loop(
     seed: int | None = None,
     extra_body: dict[str, Any] | None = None,
     enable_citation_repair: bool = True,
+    allowed_tools: Sequence[str] | None = None,
+    extra_instructions: str | None = None,
 ) -> TaskResult:
     t_start = time.monotonic()
     ws_path = Path(canonical_path(workspace_dir))
@@ -191,7 +193,11 @@ def run_agent_loop(
         max_wall_clock_s=min(30.0, float(max_wall_clock_s)),
     )
 
-    registry = build_registry_for_mode(protocol_mode=protocol_mode, enable_memory=enable_memory)
+    registry = build_registry_for_mode(
+        protocol_mode=protocol_mode,
+        enable_memory=enable_memory,
+        allowed_tools=allowed_tools,
+    )
     openai_tools = registry.openai_tools()
     ledger = ReceiptLedger()
     memory_store = MemoryStore(st_path) if enable_memory else None
@@ -209,6 +215,8 @@ def run_agent_loop(
         sys_prompt = DEFAULT_SYSTEM_PROMPT
     else:
         sys_prompt = render_pi18_system_prompt(enable_memory=enable_memory)
+    if extra_instructions and extra_instructions.strip() and system_prompt_override is None:
+        sys_prompt = f"{sys_prompt}\n\n{extra_instructions.strip()}"
     user_content = prompt
 
     if memory_store is not None:

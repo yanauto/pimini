@@ -18,7 +18,7 @@ def _default_state_dir() -> Path:
 
 def _cmd_init(args: argparse.Namespace) -> int:
     state_dir = Path(args.state_dir)
-    for sub in ("events", "events_done", "memory", "reports", "sessions", "staging"):
+    for sub in ("events", "events_done", "memory", "reports", "routines", "sessions", "staging"):
         (state_dir / sub).mkdir(parents=True, exist_ok=True)
     cfg_path = state_dir / "config.json"
     if not cfg_path.exists() or args.force:
@@ -292,6 +292,141 @@ def _cmd_pi(args: argparse.Namespace) -> int:
     return sup.run_interactive(thinking=args.thinking or None)
 
 
+def _parse_kv_defaults(items: list[str] | None) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    for raw in items or []:
+        if "=" not in raw:
+            raise ValueError(f"--default must be key=value, got {raw!r}")
+        k, v = raw.split("=", 1)
+        k = k.strip()
+        if not k:
+            raise ValueError(f"--default key cannot be empty in {raw!r}")
+        parsed[k] = v.strip()
+    return parsed
+
+
+def _cmd_routines(args: argparse.Namespace) -> int:
+    from pimini.supervisor.routines import (
+        RoutineSpec,
+        compute_routine_stats,
+        list_routines,
+        remove_routine,
+        routines_dir,
+        save_routine,
+    )
+
+    state_dir = Path(getattr(args, "routines_state_dir", None) or args.state_dir)
+    cmd = args.routines_cmd
+
+    if cmd == "list":
+        items = list_routines(state_dir)
+        if args.json:
+            print(json.dumps([r.to_dict() for r in items], ensure_ascii=False, indent=2))
+            return 0
+        if not items:
+            print("No routines configured.")
+            return 0
+        for r in items:
+            tools_str = ",".join(r.allowed_tools)
+            status = "enabled" if r.enabled else "disabled"
+            print(
+                f"{r.routine_id:<24}  {status:<8}  every={int(r.interval_s):>5}s  "
+                f"tools=[{tools_str}]  defaults={len(r.defaults)}  watch={len(r.watch_paths)}"
+            )
+        return 0
+
+    if cmd == "add":
+        try:
+            new_defaults = _parse_kv_defaults(args.default)
+            existing_path = routines_dir(state_dir) / f"{args.routine_id.strip()}.json"
+            existing: RoutineSpec | None = None
+            if existing_path.is_file():
+                existing = RoutineSpec.from_dict(
+                    json.loads(existing_path.read_text(encoding="utf-8")),
+                    fallback_id=args.routine_id.strip(),
+                )
+            prompt = args.prompt if args.prompt is not None else (existing.micro_prompt if existing else "")
+            if not prompt:
+                raise ValueError("--prompt is required when creating a new routine")
+            if args.tools is not None:
+                tools = tuple(t.strip() for t in args.tools.split(",") if t.strip())
+            elif existing is not None:
+                tools = existing.allowed_tools
+            else:
+                tools = ("search", "read")
+            merged_defaults = dict(existing.defaults) if existing is not None else {}
+            merged_defaults.update(new_defaults)
+            watch_paths = tuple(args.watch) if args.watch else (existing.watch_paths if existing is not None else ())
+            interval_s = args.interval if args.interval is not None else (existing.interval_s if existing is not None else 3600.0)
+            spec = RoutineSpec(
+                routine_id=args.routine_id,
+                micro_prompt=prompt,
+                allowed_tools=tools,
+                defaults=merged_defaults,
+                watch_paths=watch_paths,
+                interval_s=interval_s,
+                urgent=bool(args.urgent or (existing.urgent if existing is not None else False)),
+                workspace_dir=args.workspace if args.workspace is not None else (existing.workspace_dir if existing else None),
+                model=args.model if args.model is not None else (existing.model if existing else None),
+                created_at_cst=existing.created_at_cst if existing is not None else "",
+            )
+            saved_path = save_routine(state_dir, spec)
+        except (ValueError, OSError, json.JSONDecodeError) as exc:
+            if args.json:
+                print(json.dumps({"error": str(exc)}, ensure_ascii=False, indent=2))
+            else:
+                sys.stderr.write(f"Error: {exc}\n")
+            return 1
+
+        payload = {"saved": str(saved_path.resolve()), "routine": spec.to_dict()}
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            print(
+                f"Saved routine '{spec.routine_id}' -> {saved_path} "
+                f"(tools={','.join(spec.allowed_tools)}, defaults={len(spec.defaults)}, interval={int(spec.interval_s)}s)"
+            )
+        return 0
+
+    if cmd == "stats":
+        report = compute_routine_stats(state_dir, days=args.days, ask_threshold=args.threshold)
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+            return 0
+        rows = report["routines"]
+        if not rows:
+            print(f"No routine telemetry in last {report['window_days']} day(s) ({report['from_date_cst']}..{report['to_date_cst']} CST).")
+            return 0
+        print(
+            f"Routine telemetry ({report['from_date_cst']}..{report['to_date_cst']} CST, "
+            f"runs={report['total_runs']}, overall_silent={report['overall_silent_rate']*100:.1f}%, "
+            f"threshold={report['ask_threshold']:.2f} asks/day):"
+        )
+        for row in rows:
+            flag = "  [TUNE DEFAULTS]" if row["needs_default_tuning"] else ""
+            print(
+                f"  {row['routine_id']:<24}  runs={row['runs']:>3}  silent={row['silent_rate']*100:>5.1f}%  "
+                f"asks={row['total_asks']:>3}  asks/day={row['asks_per_day']:>5.2f}  defaults={row['defaults_count']}{flag}"
+            )
+            if row.get("tuning_hint"):
+                print(f"    -> {row['tuning_hint']}")
+        return 0
+
+    if cmd == "remove":
+        try:
+            removed = remove_routine(state_dir, args.routine_id)
+        except ValueError as exc:
+            sys.stderr.write(f"Error: {exc}\n")
+            return 1
+        if args.json:
+            print(json.dumps({"routine_id": args.routine_id, "removed": removed}, ensure_ascii=False, indent=2))
+        else:
+            print(f"Removed routine '{args.routine_id}'." if removed else f"Routine '{args.routine_id}' not found.")
+        return 0 if removed else 1
+
+    return 1
+
+
 def _cmd_doctor(args: argparse.Namespace) -> int:
     import platform
     import shutil
@@ -400,6 +535,39 @@ def build_parser() -> argparse.ArgumentParser:
     sp_undo.add_argument("--dry-run", action="store_true", help="Show rollback plan without modifying files")
     sp_undo.add_argument("--json", action="store_true", help="Emit JSON output")
     sp_undo.set_defaults(func=_cmd_undo)
+
+    sp_rt = sub.add_parser("routines", help="Manage per-routine micro-prompts, scoped tools, and asks/day telemetry")
+    rt_sub = sp_rt.add_subparsers(dest="routines_cmd", required=True)
+
+    rt_list = rt_sub.add_parser("list", help="List configured routines")
+    rt_list.add_argument("--state-dir", dest="routines_state_dir", default=None)
+    rt_list.add_argument("--json", action="store_true")
+
+    rt_add = rt_sub.add_parser("add", help="Create or update a scoped background routine")
+    rt_add.add_argument("routine_id", help="Routine identifier (e.g. daily_inbox_digest)")
+    rt_add.add_argument("--prompt", default=None, help="Short routine micro-prompt (required for new routine)")
+    rt_add.add_argument("--tools", default=None, help="Comma-separated allowed tool subset (default: search,read)")
+    rt_add.add_argument("--default", action="append", default=[], help="Default rule key=value (repeatable)")
+    rt_add.add_argument("--watch", action="append", default=[], help="Watched path for 0-LLM SHA-256 skip (repeatable)")
+    rt_add.add_argument("--interval", type=float, default=None, help="Run interval in seconds (default: 3600)")
+    rt_add.add_argument("--urgent", action="store_true", help="Allow running on battery power")
+    rt_add.add_argument("--workspace", default=None, help="Optional routine workspace override")
+    rt_add.add_argument("--model", default=None, help="Optional routine model override")
+    rt_add.add_argument("--state-dir", dest="routines_state_dir", default=None)
+    rt_add.add_argument("--json", action="store_true")
+
+    rt_stats = rt_sub.add_parser("stats", help="Show per-routine asks/day and silent completion rate")
+    rt_stats.add_argument("--days", type=int, default=7, help="Lookback window in Beijing calendar days (default: 7)")
+    rt_stats.add_argument("--threshold", type=float, default=0.5, help="asks/day threshold flagging missing defaults (default: 0.5)")
+    rt_stats.add_argument("--state-dir", dest="routines_state_dir", default=None)
+    rt_stats.add_argument("--json", action="store_true")
+
+    rt_rm = rt_sub.add_parser("remove", help="Remove a configured routine")
+    rt_rm.add_argument("routine_id")
+    rt_rm.add_argument("--state-dir", dest="routines_state_dir", default=None)
+    rt_rm.add_argument("--json", action="store_true")
+
+    sp_rt.set_defaults(func=_cmd_routines)
 
     sp_pi = sub.add_parser("pi", help="Launch isolated pi 1.8.0 with pimini-pi-ext + managed llama-server")
     sp_pi.add_argument("-p", "--prompt", default=None, help="Run a single non-interactive prompt")
