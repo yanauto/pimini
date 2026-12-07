@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 import { isoCst } from "./contract.ts";
@@ -11,10 +11,21 @@ import {
 	toRelativePosix,
 } from "./seatbelt.ts";
 
+export type ApprovalMode = "auto" | "ask" | "queue";
+
+export function normalizeApprovalMode(raw?: string | null): ApprovalMode {
+	const v = (raw ?? "auto").trim().toLowerCase();
+	if (v === "ask") return "ask";
+	if (v === "queue" || v === "strict") return "queue";
+	return "auto";
+}
+
 export interface RiskAssessment {
 	allowed: boolean;
 	riskCategory: string;
 	reason: string;
+	confirmable?: boolean;
+	allowWorkspaceWrite?: boolean;
 }
 
 export interface ApprovedCapabilities {
@@ -199,8 +210,54 @@ const SAFE_READONLY_BINS = new Set([
 ]);
 
 const SAFE_GIT_SUBCOMMANDS = new Set(["status", "log", "diff", "show", "ls-files", "rev-parse"]);
+const AUTO_SAFE_GIT_SUBCOMMANDS = new Set([
+	"status",
+	"log",
+	"diff",
+	"show",
+	"ls-files",
+	"rev-parse",
+	"describe",
+	"shortlog",
+	"blame",
+	"grep",
+	"add",
+	"commit",
+	"branch",
+	"switch",
+	"checkout",
+	"stash",
+	"init",
+	"tag",
+]);
 const SAFE_SYS_BIN_DIRS = new Set(["/bin", "/usr/bin", "/sbin", "/usr/sbin"]);
+const AUTO_SAFE_SYS_BIN_DIRS = new Set([
+	"/bin",
+	"/usr/bin",
+	"/sbin",
+	"/usr/sbin",
+	"/opt/homebrew/bin",
+	"/opt/homebrew/sbin",
+	"/usr/local/bin",
+	"/usr/local/sbin",
+]);
 const MUTATING_BINS = new Set(["tee", "cp", "install", "ln", "touch", "mkdir"]);
+
+// Destructive binaries that ALWAYS require interactive confirmation even in auto mode (mv handled separately for overwrite check).
+const AUTO_ALWAYS_DESTRUCTIVE_BINS = new Set([
+	"rm",
+	"rmdir",
+	"unlink",
+	"shred",
+	"srm",
+	"truncate",
+	"dd",
+	"mkfs",
+	"diskutil",
+	"kill",
+	"killall",
+	"pkill",
+]);
 
 const SENSITIVE_PATH_PATTERNS: readonly RegExp[] = [
 	/(^|\/)\.ssh(\/|$)/,
@@ -208,6 +265,8 @@ const SENSITIVE_PATH_PATTERNS: readonly RegExp[] = [
 	/(^|\/)\.aws(\/|$)/,
 	/(^|\/)\.kube(\/|$)/,
 	/(^|\/)\.config(\/|$)/,
+	/(^|\/)\.git\/(hooks(\/|$)|config$)/,
+	/(^|\/)\.pimini_state(\/|$)/,
 	/(^|\/)\.(bashrc|zshrc|profile|bash_profile|zprofile|gitconfig|netrc|npmrc|pypirc|env(\..+)?)$/,
 	/(^|\/)Launch(Agents|Daemons)(\/|$)/,
 	/(^|\/)(etc|private\/etc|System|Library\/LaunchAgents|Library\/LaunchDaemons)(\/|$)/,
@@ -222,15 +281,27 @@ const PIPE_OR_ENCODED_EXEC: readonly RegExp[] = [
 	/\b(os\.remove|os\.unlink|shutil\.rmtree|Path\([^)]*\)\.unlink|socket\.|urllib\.|http\.client|requests\.|smtplib|subprocess\.|fetch\()/,
 ];
 
+// Patterns that still require human approval inside auto mode (inline destructive/network/shell-escape execution).
+const AUTO_INLINE_DANGEROUS_PATTERNS: readonly RegExp[] = [
+	/\bfind\b[^|;\n]*\s(-delete|-exec|-execdir|-ok|-okdir)\b/,
+	/\b(os\.remove|os\.unlink|os\.rmdir|os\.system|shutil\.rmtree|Path\([^)]*\)\.unlink|fs\.(rm|rmSync|unlink|unlinkSync|rmdir|rmdirSync)|child_process|subprocess\.(run|Popen|call|check_call|check_output)|socket\.|urllib\.|http\.client|requests\.|httpx\.|aiohttp\.|smtplib|fetch\()/,
+	/\b(?:base64\s+(?:-d|--decode|-D)|xxd\s+-r)\b[^|;\n]*\|\s*(?:sh|bash|zsh|dash|python[0-9.]*|node)\b/,
+];
+
 const AWK_UNSAFE_RE = /(\bsystem\s*\(|\bgetline\b|[>]{1,2}\s*"|\|\s*")/i;
 const SED_UNSAFE_RE = /(?:^|[;\s/])[gip0-9]*[wW]\s+\S|(?:^|[;\s/])[gip0-9]*e(?:\s|;|$)/;
 
-export function splitShellSegments(cmd: string): {
+export function splitShellSegments(
+	cmd: string,
+	options?: { allowRedirects?: boolean },
+): {
 	segments: string[] | null;
+	redirects: string[];
 	parseErr: string | null;
 	hasSubst: boolean;
 } {
 	const segments: string[] = [];
+	const redirects: string[] = [];
 	let buf: string[] = [];
 	let inSingle = false;
 	let inDouble = false;
@@ -322,18 +393,37 @@ export function splitShellSegments(cmd: string): {
 				buf.pop();
 			}
 			const two = i + 1 < n ? cmd.slice(i, i + 2) : "";
-			const opLen = two === ">>" || two === "<>" ? 2 : 1;
+			const opLen = two === ">>" || two === "<>" || two === ">|" ? 2 : 1;
 			let j = i + opLen;
 			while (j < n && (cmd[j] === " " || cmd[j] === "\t")) j += 1;
 			const tStart = j;
-			while (j < n && ![" ", "\t", ";", "|", "&", "\n"].includes(cmd[j])) j += 1;
+			let qChar: string | null = null;
+			while (j < n) {
+				const c = cmd[j];
+				if (qChar) {
+					if (c === qChar) qChar = null;
+					j += 1;
+					continue;
+				}
+				if (c === "'" || c === '"') {
+					qChar = c;
+					j += 1;
+					continue;
+				}
+				if ([" ", "\t", ";", "|", "&", "\n"].includes(c)) break;
+				j += 1;
+			}
 			const target = cmd.slice(tStart, j).replace(/^['"]|['"]$/g, "");
 			if (target !== "/dev/null" && target !== "&1" && target !== "&2") {
-				return {
-					segments: null,
-					parseErr: `shell redirection writes to ${target || "(empty)"}`,
-					hasSubst,
-				};
+				if (!options?.allowRedirects) {
+					return {
+						segments: null,
+						redirects,
+						parseErr: `shell redirection writes to ${target || "(empty)"}`,
+						hasSubst,
+					};
+				}
+				redirects.push(target);
 			}
 			i = j;
 			continue;
@@ -344,11 +434,11 @@ export function splitShellSegments(cmd: string): {
 	}
 
 	if (inSingle || inDouble) {
-		return { segments: null, parseErr: "unparseable_shell", hasSubst };
+		return { segments: null, redirects, parseErr: "unparseable_shell", hasSubst };
 	}
 	const tail = buf.join("").trim();
 	if (tail) segments.push(tail);
-	return { segments, parseErr: null, hasSubst };
+	return { segments, redirects, parseErr: null, hasSubst };
 }
 
 export function shlexSplit(seg: string): string[] | null {
@@ -433,54 +523,590 @@ export function isSensitivePath(pathStr: string): boolean {
 	return SENSITIVE_PATH_PATTERNS.some((pat) => pat.test(normalized));
 }
 
+function isInsideStateDir(candidatePath: string, stateDir?: string): boolean {
+	if (!stateDir) return false;
+	try {
+		return isSubpath(candidatePath, stateDir);
+	} catch {
+		return false;
+	}
+}
+
+function extractCommandSubstitutions(cmd: string): string[] | null {
+	const found: string[] = [];
+	let inSingle = false;
+	let i = 0;
+	const n = cmd.length;
+	while (i < n) {
+		const ch = cmd[i];
+		if (inSingle) {
+			if (ch === "'") inSingle = false;
+			i += 1;
+			continue;
+		}
+		if (ch === "\\" && i + 1 < n) {
+			i += 2;
+			continue;
+		}
+		if (ch === "'") {
+			inSingle = true;
+			i += 1;
+			continue;
+		}
+		if (ch === "$" && i + 1 < n && cmd[i + 1] === "(") {
+			// Skip arithmetic $(( ... )) which cannot execute external binaries.
+			if (i + 2 < n && cmd[i + 2] === "(") {
+				i += 3;
+				continue;
+			}
+			let depth = 1;
+			let j = i + 2;
+			let subSingle = false;
+			let subDouble = false;
+			while (j < n && depth > 0) {
+				const c = cmd[j];
+				if (subSingle) {
+					if (c === "'") subSingle = false;
+				} else if (subDouble) {
+					if (c === "\\" && j + 1 < n) {
+						j += 2;
+						continue;
+					}
+					if (c === '"') subDouble = false;
+				} else {
+					if (c === "\\" && j + 1 < n) {
+						j += 2;
+						continue;
+					}
+					if (c === "'") subSingle = true;
+					else if (c === '"') subDouble = true;
+					else if (c === "(") depth += 1;
+					else if (c === ")") depth -= 1;
+				}
+				j += 1;
+			}
+			if (depth !== 0) return null;
+			found.push(cmd.slice(i + 2, j - 1));
+			i = j;
+			continue;
+		}
+		if (ch === "`") {
+			let j = i + 1;
+			while (j < n && cmd[j] !== "`") {
+				if (cmd[j] === "\\" && j + 1 < n) {
+					j += 2;
+					continue;
+				}
+				j += 1;
+			}
+			if (j >= n) return null;
+			found.push(cmd.slice(i + 1, j));
+			i = j + 1;
+			continue;
+		}
+		i += 1;
+	}
+	return found;
+}
+
+function isDestructiveAutoMv(args: string[], wsReal: string): { destructive: boolean; reason: string } {
+	const positional: string[] = [];
+	for (const tok of args) {
+		if (tok === "--") continue;
+		if (tok.startsWith("-")) {
+			if (tok.includes("f") || tok === "--force") {
+				return { destructive: true, reason: "forced mv (-f) may overwrite files and requires approval" };
+			}
+			continue;
+		}
+		positional.push(tok);
+	}
+	if (positional.length < 2) {
+		return { destructive: true, reason: "ambiguous mv invocation requires approval" };
+	}
+	const destRaw = positional[positional.length - 1];
+	if (/[*?[\]$]/.test(destRaw) || positional.some((p) => /[*?[\]$]/.test(p))) {
+		return { destructive: true, reason: "mv with glob/variable expansion requires approval" };
+	}
+	let destResolved: string;
+	try {
+		destResolved = resolveContainedPath(wsReal, destRaw);
+	} catch {
+		return { destructive: true, reason: `mv target escapes workspace: ${destRaw}` };
+	}
+	if (existsSync(destResolved)) {
+		// Moving into an existing file overwrites; moving into an existing dir may overwrite same-basename targets.
+		return { destructive: true, reason: `mv destination '${destRaw}' already exists (potential overwrite)` };
+	}
+	return { destructive: false, reason: "non-overwriting rename inside workspace" };
+}
+
 export function classifyPathMutation(
 	pathStr: string,
 	workspaceDir: string,
 	operation = "write",
+	mode: ApprovalMode = "queue",
+	stateDir?: string,
 ): RiskAssessment {
-	if (isSensitivePath(pathStr)) {
+	const cleaned = pathStr.trim().replace(/^@/, "");
+	const normalizedRaw = cleaned.replace(/\\/g, "/");
+	if (normalizedRaw.startsWith("~/") || normalizedRaw.includes("$HOME") || normalizedRaw.includes("${HOME}")) {
 		return {
 			allowed: false,
 			riskCategory: "sensitive_path_mutation",
-			reason: `${operation} targets sensitive path: ${pathStr}`,
-		};
-	}
-	const base = basename(pathStr.replace(/^@/, ""));
-	if (base.startsWith(".")) {
-		return {
-			allowed: false,
-			riskCategory: "dotfile_mutation",
-			reason: `${operation} targets dotfile: ${pathStr}`,
+			reason: `${operation} targets host home path outside workspace: ${pathStr}`,
+			confirmable: false,
 		};
 	}
 	let resolved: string;
 	try {
-		resolved = resolveContainedPath(workspaceDir, pathStr);
+		resolved = resolveContainedPath(workspaceDir, cleaned);
 	} catch (err) {
 		return {
 			allowed: false,
-			riskCategory: "workspace_escape",
+			riskCategory: isSensitivePath(cleaned) ? "sensitive_path_mutation" : "workspace_escape",
 			reason: err instanceof Error ? err.message : String(err),
+			confirmable: false,
 		};
 	}
-	if (isSensitivePath(resolved)) {
+
+	if (isInsideStateDir(resolved, stateDir) || /(^|\/)\.pimini_state(\/|$)/.test(resolved.replace(/\\/g, "/"))) {
+		return {
+			allowed: false,
+			riskCategory: "pimini_state_mutation",
+			reason: `${operation} targets protected PiMini state directory: ${pathStr}`,
+			confirmable: false,
+		};
+	}
+
+	const relPosix = toRelativePosix(workspaceDir, resolved);
+	const isGitInternal = relPosix === ".git" || relPosix.startsWith(".git/");
+	if (isSensitivePath(cleaned) || isSensitivePath(resolved) || isGitInternal) {
 		return {
 			allowed: false,
 			riskCategory: "sensitive_path_mutation",
-			reason: `resolved path is sensitive: ${resolved}`,
+			reason: `${operation} targets sensitive path: ${pathStr}`,
+			confirmable: true,
+		};
+	}
+
+	const base = basename(cleaned);
+	if (base.startsWith(".")) {
+		if (mode === "auto") {
+			return {
+				allowed: true,
+				riskCategory: "safe_auto_write",
+				reason: "benign workspace dotfile auto-allowed with undo snapshot",
+				confirmable: true,
+			};
+		}
+		return {
+			allowed: false,
+			riskCategory: "dotfile_mutation",
+			reason: `${operation} targets dotfile: ${pathStr}`,
+			confirmable: true,
+		};
+	}
+
+	if (mode === "auto") {
+		return {
+			allowed: true,
+			riskCategory: "safe_auto_write",
+			reason: "contained workspace write auto-allowed with undo snapshot",
+			confirmable: true,
 		};
 	}
 	return {
 		allowed: true,
 		riskCategory: "safe_staged_write",
 		reason: "contained inside workspace staging",
+		confirmable: true,
 	};
 }
 
-export function classifyBashCommand(command: string, workspaceDir: string): RiskAssessment {
+function validateWorkspacePathToken(
+	tok: string,
+	wsReal: string,
+	stateDir?: string,
+): RiskAssessment | null {
+	if (isSensitivePath(tok)) {
+		return {
+			allowed: false,
+			riskCategory: "sensitive_path_access",
+			reason: `command references sensitive path: ${tok}`,
+		};
+	}
+	if (tok.split(/[\\/]/).includes("..")) {
+		try {
+			const r = resolveContainedPath(wsReal, tok);
+			if (isInsideStateDir(r, stateDir)) {
+				return {
+					allowed: false,
+					riskCategory: "sensitive_path_access",
+					reason: `command references protected state path: ${tok}`,
+				};
+			}
+		} catch {
+			return {
+				allowed: false,
+				riskCategory: "workspace_escape",
+				reason: `path traversal outside workspace: ${tok}`,
+			};
+		}
+	}
+	if (tok.startsWith("/") && !tok.startsWith("/dev/null")) {
+		const tokReal = canonicalPath(tok);
+		if (isInsideStateDir(tokReal, stateDir)) {
+			return {
+				allowed: false,
+				riskCategory: "sensitive_path_access",
+				reason: `command references protected state path: ${tok}`,
+			};
+		}
+		if (!isSubpath(tokReal, wsReal)) {
+			return {
+				allowed: false,
+				riskCategory: "outside_workspace_path",
+				reason: `absolute path outside workspace: ${tok}`,
+			};
+		}
+	} else if (stateDir && canonicalPath(stateDir) !== wsReal) {
+		try {
+			const cand = canonicalPath(join(wsReal, tok));
+			if (isInsideStateDir(cand, stateDir)) {
+				return {
+					allowed: false,
+					riskCategory: "sensitive_path_access",
+					reason: `command references protected state path: ${tok}`,
+				};
+			}
+		} catch {
+			// ignore non-path tokens
+		}
+	}
+	return null;
+}
+
+function classifyAutoBashCommand(
+	cmd: string,
+	wsReal: string,
+	stateDir?: string,
+	depth = 0,
+): RiskAssessment {
+	if (depth > 4) {
+		return {
+			allowed: false,
+			riskCategory: "subshell_dangerous_cmd",
+			reason: "deeply nested shell command requires approval",
+		};
+	}
+	const { segments, redirects, parseErr, hasSubst } = splitShellSegments(cmd, { allowRedirects: true });
+	if (parseErr !== null || segments === null) {
+		return {
+			allowed: false,
+			riskCategory: "unparseable_shell",
+			reason: "malformed shell quoting requires human review",
+		};
+	}
+
+	if (hasSubst) {
+		const subs = extractCommandSubstitutions(cmd);
+		if (subs === null) {
+			return {
+				allowed: false,
+				riskCategory: "unparseable_shell",
+				reason: "unclosed command substitution requires human review",
+			};
+		}
+		for (const inner of subs) {
+			if (!inner.trim()) continue;
+			const innerRisk = classifyAutoBashCommand(inner.trim(), wsReal, stateDir, depth + 1);
+			if (!innerRisk.allowed) {
+				return innerRisk;
+			}
+		}
+	}
+
+	if (AUTO_INLINE_DANGEROUS_PATTERNS.some((pat) => pat.test(cmd))) {
+		const isNet = /\b(socket\.|urllib\.|http\.client|requests\.|httpx\.|aiohttp\.|smtplib|fetch\()/.test(cmd);
+		return {
+			allowed: false,
+			riskCategory: isNet ? "external_network_or_messaging" : "destructive_file_op",
+			reason: `inline destructive/network pattern requires approval: ${cmd.slice(0, 120)}`,
+		};
+	}
+
+	for (const redir of redirects) {
+		if (!redir) {
+			return {
+				allowed: false,
+				riskCategory: "shell_file_redirection",
+				reason: "empty shell redirection target requires approval",
+			};
+		}
+		const redirRisk = validateWorkspacePathToken(redir, wsReal, stateDir);
+		if (redirRisk) return redirRisk;
+		try {
+			const resolvedRedir = resolveContainedPath(wsReal, redir);
+			if (isSensitivePath(resolvedRedir) || isInsideStateDir(resolvedRedir, stateDir)) {
+				return {
+					allowed: false,
+					riskCategory: "sensitive_path_mutation",
+					reason: `redirection targets sensitive path: ${redir}`,
+				};
+			}
+		} catch {
+			return {
+				allowed: false,
+				riskCategory: "workspace_escape",
+				reason: `redirection escapes workspace: ${redir}`,
+			};
+		}
+	}
+
+	for (const seg of segments) {
+		const tokens = shlexSplit(seg);
+		if (tokens === null) {
+			return {
+				allowed: false,
+				riskCategory: "unparseable_shell",
+				reason: "malformed shell quoting requires human review",
+			};
+		}
+		if (tokens.length === 0) continue;
+
+		let idx = 0;
+		while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])) {
+			idx += 1;
+		}
+		if (idx >= tokens.length) continue;
+
+		// Unwrap `env [flags] [K=V] <cmd>` so inner command is inspected honestly.
+		if (basename(tokens[idx]) === "env") {
+			idx += 1;
+			while (
+				idx < tokens.length &&
+				(tokens[idx].startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]))
+			) {
+				idx += 1;
+			}
+			if (idx >= tokens.length) continue;
+		}
+
+		const rawHead = tokens[idx];
+		const head = basename(rawHead);
+		const argsAfterHead = tokens.slice(idx + 1);
+
+		if (AUTO_ALWAYS_DESTRUCTIVE_BINS.has(head)) {
+			return {
+				allowed: false,
+				riskCategory: "destructive_file_op",
+				reason: `destructive command '${head}' requires approval`,
+			};
+		}
+		if (head === "mv") {
+			const mvCheck = isDestructiveAutoMv(argsAfterHead, wsReal);
+			if (mvCheck.destructive) {
+				return {
+					allowed: false,
+					riskCategory: "destructive_file_op",
+					reason: mvCheck.reason,
+				};
+			}
+		}
+		if (PRIV_BINS.has(head)) {
+			return {
+				allowed: false,
+				riskCategory: "privilege_or_persistence_op",
+				reason: `privileged/system command '${head}' requires approval`,
+			};
+		}
+		if (NETWORK_BINS.has(head)) {
+			return {
+				allowed: false,
+				riskCategory: "external_network_or_messaging",
+				reason: `network/messaging command '${head}' requires approval`,
+			};
+		}
+		if (head === "eval" || head === "exec") {
+			return {
+				allowed: false,
+				riskCategory: "obfuscated_or_mutating_exec",
+				reason: `dynamic shell '${head}' requires approval`,
+			};
+		}
+
+		// Inspect `sh/bash/zsh -c "..."` recursively so `sh -c "rm -rf ."` cannot bypass Decision 1.
+		if (["sh", "bash", "zsh", "dash"].includes(head)) {
+			const cIdx = argsAfterHead.findIndex((t) => t === "-c" || /^-[a-zA-Z]*c$/.test(t));
+			if (cIdx !== -1 && cIdx + 1 < argsAfterHead.length) {
+				const innerRisk = classifyAutoBashCommand(argsAfterHead[cIdx + 1], wsReal, stateDir, depth + 1);
+				if (!innerRisk.allowed) return innerRisk;
+			}
+		}
+
+		// Inspect `xargs <subcmd>` so `xargs rm` or `xargs curl` still requires approval.
+		if (head === "xargs") {
+			const subCmdTok = argsAfterHead.find((t) => !t.startsWith("-"));
+			if (subCmdTok) {
+				const subBin = basename(subCmdTok);
+				if (
+					AUTO_ALWAYS_DESTRUCTIVE_BINS.has(subBin) ||
+					subBin === "mv" ||
+					PRIV_BINS.has(subBin) ||
+					NETWORK_BINS.has(subBin)
+				) {
+					return {
+						allowed: false,
+						riskCategory: NETWORK_BINS.has(subBin)
+							? "external_network_or_messaging"
+							: PRIV_BINS.has(subBin)
+								? "privilege_or_persistence_op"
+								: "destructive_file_op",
+						reason: `xargs invoking '${subBin}' requires approval`,
+					};
+				}
+			}
+		}
+
+		// Direct path executable: allow safe system/Homebrew bin dirs OR scripts strictly inside workspaceDir.
+		if (rawHead.includes("/")) {
+			const parentDir = dirname(rawHead);
+			if (!AUTO_SAFE_SYS_BIN_DIRS.has(parentDir)) {
+				try {
+					const resolvedBin = resolveContainedPath(wsReal, rawHead);
+					if (isSensitivePath(resolvedBin) || isInsideStateDir(resolvedBin, stateDir)) {
+						return {
+							allowed: false,
+							riskCategory: "sensitive_path_access",
+							reason: `executable path is sensitive: ${rawHead}`,
+						};
+					}
+				} catch {
+					return {
+						allowed: false,
+						riskCategory: "outside_workspace_path",
+						reason: `executable outside workspace/toolchain dirs requires approval: ${rawHead}`,
+					};
+				}
+			}
+		}
+
+		if (head === "git") {
+			const hasDashC = argsAfterHead.some((t) => t === "-c" || t.startsWith("-c=") || t === "--config-env");
+			if (hasDashC) {
+				return {
+					allowed: false,
+					riskCategory: "privilege_or_persistence_op",
+					reason: "git -c config override requires approval",
+				};
+			}
+			const subIdx = argsAfterHead.findIndex((t) => !t.startsWith("-"));
+			const subcmd = subIdx >= 0 ? argsAfterHead[subIdx] : "";
+			const subArgs = subIdx >= 0 ? argsAfterHead.slice(subIdx + 1) : [];
+			if (!AUTO_SAFE_GIT_SUBCOMMANDS.has(subcmd)) {
+				const isNetGit = ["push", "fetch", "pull", "clone", "ls-remote", "submodule"].includes(subcmd);
+				return {
+					allowed: false,
+					riskCategory: isNetGit ? "external_network_or_messaging" : "destructive_file_op",
+					reason: `git subcommand '${subcmd || "(none)"}' requires approval`,
+				};
+			}
+			if (subcmd === "branch" && subArgs.some((t) => t === "-D" || t === "--delete" || t === "-d")) {
+				return {
+					allowed: false,
+					riskCategory: "destructive_file_op",
+					reason: "git branch deletion requires approval",
+				};
+			}
+			if (subcmd === "tag" && subArgs.some((t) => t === "-d" || t === "--delete")) {
+				return {
+					allowed: false,
+					riskCategory: "destructive_file_op",
+					reason: "git tag deletion requires approval",
+				};
+			}
+			if (subcmd === "stash" && subArgs.some((t) => t === "drop" || t === "clear")) {
+				return {
+					allowed: false,
+					riskCategory: "destructive_file_op",
+					reason: "git stash drop/clear requires approval",
+				};
+			}
+			if (subcmd === "checkout" && subArgs.some((t) => t === "-f" || t === "--force")) {
+				return {
+					allowed: false,
+					riskCategory: "destructive_file_op",
+					reason: "git checkout --force requires approval",
+				};
+			}
+		}
+
+		const isSearchCmd = ["grep", "egrep", "fgrep", "rg", "ag"].includes(head);
+		let seenSearchPattern = false;
+		let skipNextOptVal = false;
+		for (let rawTok of argsAfterHead) {
+			if (skipNextOptVal) {
+				skipNextOptVal = false;
+				continue;
+			}
+			let tok = rawTok;
+			if (tok.startsWith("-")) {
+				if (isSearchCmd) {
+					if (tok === "-f" || tok === "--file") {
+						seenSearchPattern = true;
+						continue;
+					}
+					if (tok.startsWith("--file=") || tok.startsWith("--exclude-from=")) {
+						seenSearchPattern = true;
+						tok = tok.slice(tok.indexOf("=") + 1);
+					} else if (tok.startsWith("-f") && tok.length > 2) {
+						seenSearchPattern = true;
+						tok = tok.slice(2);
+					} else if (["-e", "-m", "-A", "-B", "-C", "--include", "--exclude"].includes(tok)) {
+						if (tok === "-e") seenSearchPattern = true;
+						skipNextOptVal = true;
+						continue;
+					} else {
+						continue;
+					}
+				} else {
+					continue;
+				}
+			}
+			if (isSearchCmd && !seenSearchPattern) {
+				seenSearchPattern = true;
+				if (!tok.includes("/") && !tok.includes("~") && !tok.includes("$HOME")) {
+					continue;
+				}
+			}
+			const tokRisk = validateWorkspacePathToken(tok, wsReal, stateDir);
+			if (tokRisk) return tokRisk;
+		}
+	}
+
+	return {
+		allowed: true,
+		riskCategory: "safe_auto_sandboxed",
+		reason: "offline workspace-write Seatbelt command",
+		allowWorkspaceWrite: true,
+	};
+}
+
+export function classifyBashCommand(
+	command: string,
+	workspaceDir: string,
+	mode: ApprovalMode = "queue",
+	stateDir?: string,
+): RiskAssessment {
 	const cmd = command.trim();
 	if (!cmd) {
 		return { allowed: false, riskCategory: "empty_command", reason: "empty shell command" };
+	}
+
+	const wsReal = canonicalPath(workspaceDir);
+	if (mode === "auto") {
+		return classifyAutoBashCommand(cmd, wsReal, stateDir);
 	}
 
 	const { segments, parseErr, hasSubst } = splitShellSegments(cmd);
@@ -515,7 +1141,6 @@ export function classifyBashCommand(command: string, workspaceDir: string): Risk
 		};
 	}
 
-	const wsReal = canonicalPath(workspaceDir);
 	for (const seg of segments) {
 		const tokens = shlexSplit(seg);
 		if (tokens === null) {
@@ -712,7 +1337,7 @@ const NETWORK_EXPR_RE =
 
 export function assessApprovedCapabilities(command: string, risk: RiskAssessment): ApprovedCapabilities {
 	if (risk.allowed) {
-		return { allowWorkspaceWrite: false, allowNetwork: false };
+		return { allowWorkspaceWrite: Boolean(risk.allowWorkspaceWrite), allowNetwork: false };
 	}
 	let needsNetwork = risk.riskCategory === "external_network_or_messaging" || NETWORK_EXPR_RE.test(command);
 	if (!needsNetwork) {
@@ -862,7 +1487,16 @@ export class StagingArea {
 		mkdirSync(dirname(target), { recursive: true });
 		const data = readFileSync(stagedPath);
 		writeFileSync(target, data);
+		// Clear promoted staging copy so subsequent edits read live workspace disk state (incl. shell changes).
+		rmSync(stagedPath, { force: true });
 		return target;
+	}
+
+	discardStaged(relPath: string): void {
+		const target = resolveContainedPath(this.workspaceDir, relPath);
+		const cleanRel = toRelativePosix(this.workspaceDir, target);
+		const stagedPath = join(this.stagingDir, cleanRel);
+		rmSync(stagedPath, { force: true });
 	}
 }
 
@@ -955,5 +1589,108 @@ export class ApprovalQueue {
 		const a = Buffer.from(sig, "utf8");
 		const b = Buffer.from(expected, "utf8");
 		return a.length === b.length && timingSafeEqual(a, b);
+	}
+}
+
+export interface UndoEntry {
+	seq: number;
+	op: "edit" | "write";
+	rel_path: string;
+	existed_before: boolean;
+	backup_file: string | null;
+	before_sha256: string | null;
+	after_sha256: string;
+	ts_cst: string;
+}
+
+export interface UndoManifest {
+	version: number;
+	task_id: string;
+	workspace_dir: string;
+	created_at_cst: string;
+	updated_at_cst: string;
+	entries: UndoEntry[];
+	rolled_back_at_cst: string | null;
+}
+
+export class UndoManager {
+	readonly workspaceDir: string;
+	readonly stateDir: string;
+	readonly taskId: string;
+	readonly undoRoot: string;
+	readonly taskDir: string;
+	readonly manifestPath: string;
+	private indexed = false;
+
+	constructor(workspaceDir: string, stateDir: string, taskId: string) {
+		this.workspaceDir = canonicalPath(workspaceDir);
+		this.stateDir = canonicalPath(stateDir);
+		this.taskId = taskId;
+		this.undoRoot = join(this.stateDir, "undo");
+		this.taskDir = join(this.undoRoot, taskId);
+		this.manifestPath = join(this.taskDir, "manifest.json");
+	}
+
+	private loadManifest(): UndoManifest {
+		if (existsSync(this.manifestPath)) {
+			return JSON.parse(readFileSync(this.manifestPath, "utf8")) as UndoManifest;
+		}
+		const now = isoCst();
+		return {
+			version: 1,
+			task_id: this.taskId,
+			workspace_dir: this.workspaceDir,
+			created_at_cst: now,
+			updated_at_cst: now,
+			entries: [],
+			rolled_back_at_cst: null,
+		};
+	}
+
+	snapshotBeforeMutation(rawPath: string, op: "edit" | "write", afterContent: string | Buffer): UndoEntry {
+		const target = resolveContainedPath(this.workspaceDir, rawPath);
+		const relPath = toRelativePosix(this.workspaceDir, target);
+		mkdirSync(join(this.taskDir, "files"), { recursive: true });
+
+		const manifest = this.loadManifest();
+		const seq = manifest.entries.length + 1;
+		const existedBefore = existsSync(target);
+		let backupFile: string | null = null;
+		let beforeSha: string | null = null;
+
+		if (existedBefore) {
+			const beforeBytes = readFileSync(target);
+			beforeSha = sha256Hex(beforeBytes);
+			const fname = `${String(seq).padStart(4, "0")}_${beforeSha.slice(0, 12)}.bak`;
+			backupFile = `files/${fname}`;
+			writeFileSync(join(this.taskDir, backupFile), beforeBytes);
+		}
+
+		const now = isoCst();
+		const entry: UndoEntry = {
+			seq,
+			op,
+			rel_path: relPath,
+			existed_before: existedBefore,
+			backup_file: backupFile,
+			before_sha256: beforeSha,
+			after_sha256: sha256Hex(afterContent),
+			ts_cst: now,
+		};
+		manifest.entries.push(entry);
+		manifest.updated_at_cst = now;
+		// Clear rolled_back marker if new mutations happen in the same task after an earlier undo.
+		manifest.rolled_back_at_cst = null;
+		writeFileSync(this.manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+
+		if (!this.indexed) {
+			appendFileSync(
+				join(this.undoRoot, "index.jsonl"),
+				`${JSON.stringify({ task_id: this.taskId, workspace_dir: this.workspaceDir, created_at_cst: now })}\n`,
+				"utf8",
+			);
+			this.indexed = true;
+		}
+		return entry;
 	}
 }

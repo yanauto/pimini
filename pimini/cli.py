@@ -195,10 +195,54 @@ def _cmd_kill(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_undo(args: argparse.Namespace) -> int:
+    from pimini.sandbox.undo import list_undo_tasks, rollback_undo_task
+
+    state_dir = Path(args.undo_state_dir or args.state_dir)
+    workspace_dir = Path(args.workspace) if args.workspace else None
+
+    if args.list:
+        tasks = list_undo_tasks(state_dir, workspace_dir)
+        if args.json:
+            print(json.dumps([t.to_dict() for t in tasks], ensure_ascii=False, indent=2))
+            return 0
+        if not tasks:
+            print("No undo snapshots found.")
+            return 0
+        for t in tasks:
+            status = f"rolled_back({t.rolled_back_at_cst})" if t.rolled_back_at_cst else "active"
+            print(f"{t.task_id}  {status:<34}  {t.entry_count} ops  {', '.join(t.rel_paths)}")
+        return 0
+
+    try:
+        res = rollback_undo_task(
+            state_dir,
+            task_id=args.task_id,
+            workspace_dir=workspace_dir,
+            dry_run=args.dry_run,
+        )
+    except (FileNotFoundError, ValueError) as exc:
+        if args.json:
+            print(json.dumps({"error": str(exc)}, ensure_ascii=False, indent=2))
+        else:
+            sys.stderr.write(f"Error: {exc}\n")
+        return 1
+
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        prefix = "[DRY-RUN] " if res["dry_run"] else ""
+        print(f"{prefix}Rolled back task {res['task_id']} in {res['workspace_dir']}:")
+        for act in res["actions"]:
+            print(f"  #{act['seq']} {act['action']}: {act['rel_path']}")
+    return 0
+
+
 def _cmd_pi(args: argparse.Namespace) -> int:
     from pimini.supervisor.pi_mgr import PiSessionSupervisor, PiSupervisorConfig
 
     state_dir = Path(args.pi_state_dir or args.state_dir)
+    norm_approval = "queue" if args.approval_mode == "strict" else args.approval_mode
     cfg = PiSupervisorConfig(
         workspace_dir=Path(args.workspace),
         state_dir=state_dir,
@@ -213,17 +257,19 @@ def _cmd_pi(args: argparse.Namespace) -> int:
         lora_path=args.lora,
         slot_save_path=args.slot_save_path,
         sandbox_mode=args.sandbox,
-        approval_mode=args.approval_mode,
+        approval_mode=norm_approval,
         enable_memory=args.enable_memory,
         pi_cli_path=args.pi_cli or None,
     )
     sup = PiSessionSupervisor(cfg)
     if args.prompt is not None:
+        # Headless -p runs remain non-interactive queue/strict so unattended prompts never silently mutate disk.
+        headless_mode = "queue" if norm_approval in ("auto", "ask") else norm_approval
         res = sup.run_prompt(
             args.prompt,
             mode=args.mode,
             timeout_s=args.timeout,
-            approval_mode="queue" if args.approval_mode == "auto" else args.approval_mode,
+            approval_mode=headless_mode,
             thinking=args.thinking or None,
         )
         if args.json:
@@ -332,6 +378,15 @@ def build_parser() -> argparse.ArgumentParser:
     sp_doc = sub.add_parser("doctor", help="Check local sandbox, llama-server, RSS, and power status")
     sp_doc.set_defaults(func=_cmd_doctor)
 
+    sp_undo = sub.add_parser("undo", help="Roll back automatic pre-edit workspace snapshots from interactive auto mode")
+    sp_undo.add_argument("--task-id", default=None, help="Specific task_id to roll back (defaults to latest active task)")
+    sp_undo.add_argument("--workspace", default=None, help="Workspace directory (defaults to manifest workspace_dir)")
+    sp_undo.add_argument("--state-dir", dest="undo_state_dir", default=None, help="PiMini state directory")
+    sp_undo.add_argument("--list", action="store_true", help="List available undo snapshots")
+    sp_undo.add_argument("--dry-run", action="store_true", help="Show rollback plan without modifying files")
+    sp_undo.add_argument("--json", action="store_true", help="Emit JSON output")
+    sp_undo.set_defaults(func=_cmd_undo)
+
     sp_pi = sub.add_parser("pi", help="Launch isolated pi 1.8.0 with pimini-pi-ext + managed llama-server")
     sp_pi.add_argument("-p", "--prompt", default=None, help="Run a single non-interactive prompt")
     sp_pi.add_argument("--workspace", default=".", help="Target workspace directory")
@@ -347,7 +402,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp_pi.add_argument("--lora", default=None)
     sp_pi.add_argument("--slot-save-path", default=None)
     sp_pi.add_argument("--sandbox", default="seatbelt" if sys.platform == "darwin" else "none_isolated_dir")
-    sp_pi.add_argument("--approval-mode", default="auto", choices=("auto", "queue"))
+    sp_pi.add_argument(
+        "--approval-mode",
+        default="auto",
+        choices=("auto", "ask", "queue", "strict"),
+        help="auto: 0-popup workspace edits/offline scripts/web + undo snapshots (confirm deletes/network); ask: confirm every edit/script; queue|strict: read-only + staging",
+    )
     sp_pi.add_argument("--enable-memory", action="store_true")
     sp_pi.add_argument("--mode", default="text", choices=("text", "json"))
     sp_pi.add_argument("--thinking", default="", help="Optional pi thinking level (off, minimal, low, medium, high)")

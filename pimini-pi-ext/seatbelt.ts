@@ -21,6 +21,13 @@ const SYSTEM_READ_ROOTS: readonly string[] = [
 	"/private/etc/localtime",
 ];
 
+// Optional read-only toolchain roots mounted only if present on the host.
+const OPTIONAL_TOOLCHAIN_ROOTS: readonly string[] = [
+	"/opt/homebrew",
+	"/usr/local",
+	"/Library/Developer/CommandLineTools",
+];
+
 export class PathContainmentError extends Error {
 	constructor(message: string) {
 		super(message);
@@ -31,10 +38,13 @@ export class PathContainmentError extends Error {
 export interface SandboxPolicy {
 	workspaceDir: string;
 	stagingDir: string;
+	stateDir?: string;
 	mode: "seatbelt" | "none_isolated_dir";
 	readPaths: string[];
 	writePaths: string[];
 	deniedPaths: string[];
+	deniedWritePaths: string[];
+	deniedReadWriteRegexes: string[];
 	allowNetwork: boolean;
 	maxWallClockMs: number;
 	maxOutputBytes: number;
@@ -106,27 +116,61 @@ export function isSeatbeltAvailable(): boolean {
 	return process.platform === "darwin" && existsSync(SANDBOX_EXEC_BIN);
 }
 
+function escapePosixEre(literal: string): string {
+	return literal.replace(/[.^$*+?()[\]{}\\|]/g, "\\$&");
+}
+
 export function createSandboxPolicy(options: {
 	workspaceDir: string;
 	stagingDir: string;
+	stateDir?: string;
 	mode?: "seatbelt" | "none_isolated_dir";
 	allowWorkspaceWrite?: boolean;
 	allowNetwork?: boolean;
+	deniedPaths?: readonly string[];
+	deniedWritePaths?: readonly string[];
+	protectWorkspaceInternals?: boolean;
+	protectWorkspaceSecrets?: boolean;
 	maxWallClockMs?: number;
 	maxOutputBytes?: number;
 }): SandboxPolicy {
 	const wsReal = canonicalPath(options.workspaceDir);
 	const stageReal = canonicalPath(options.stagingDir);
+	const stateReal = options.stateDir ? canonicalPath(options.stateDir) : undefined;
 	const mode = options.mode ?? (isSeatbeltAvailable() ? "seatbelt" : "none_isolated_dir");
-	// Only grant workspace write for a single explicitly approved action; never outside workspaceDir.
 	const writePaths = options.allowWorkspaceWrite ? [wsReal, stageReal] : [stageReal];
+	const deniedPaths = [...(options.deniedPaths ?? [])];
+	const deniedWritePaths = [...(options.deniedWritePaths ?? [])];
+	const deniedReadWriteRegexes: string[] = [];
+
+	if (options.protectWorkspaceInternals !== false) {
+		deniedWritePaths.push(join(wsReal, ".git", "hooks"), join(wsReal, ".git", "config"));
+		// Protect default in-workspace .pimini_state even when stateDir wasn't passed explicitly.
+		const defaultWsState = join(wsReal, ".pimini_state");
+		if (!stateReal && defaultWsState !== stageReal && !isSubpath(stageReal, defaultWsState)) {
+			deniedPaths.push(defaultWsState);
+		}
+	}
+
+	if (options.protectWorkspaceSecrets !== false) {
+		// Scope POSIX ERE denies strictly inside workspaceDir so system SSL certs remain readable when allowNetwork=true.
+		const wsEre = escapePosixEre(wsReal);
+		deniedReadWriteRegexes.push(
+			`^${wsEre}/(.*/)?\\.env(\\.[^/]+)?$`,
+			`^${wsEre}/.*\\.(pem|key|p12|pfx|kdbx|PEM|KEY|P12|PFX|KDBX)$`,
+		);
+	}
+
 	return {
 		workspaceDir: wsReal,
 		stagingDir: stageReal,
+		stateDir: stateReal,
 		mode,
 		readPaths: [wsReal, stageReal],
 		writePaths,
-		deniedPaths: [],
+		deniedPaths,
+		deniedWritePaths,
+		deniedReadWriteRegexes,
 		allowNetwork: Boolean(options.allowNetwork),
 		maxWallClockMs: options.maxWallClockMs ?? 30_000,
 		maxOutputBytes: options.maxOutputBytes ?? 65_536,
@@ -138,6 +182,14 @@ function sbplQuote(p: string): string {
 		throw new Error(`unsafe characters for Seatbelt profile path: ${p}`);
 	}
 	return `"${p}"`;
+}
+
+function sbplRegex(pattern: string): string {
+	if (/["\n\r\0]/.test(pattern)) {
+		throw new Error(`unsafe characters for Seatbelt regex: ${pattern}`);
+	}
+	// SBPL #"..." is a raw POSIX ERE literal; do not double-escape backslashes.
+	return `#"${pattern}"`;
 }
 
 export function generateSeatbeltProfile(
@@ -157,11 +209,18 @@ export function generateSeatbeltProfile(
 		'(allow file-read* (literal "/"))',
 	];
 
+	const toolchainRoots = OPTIONAL_TOOLCHAIN_ROOTS.filter((root) => existsSync(root));
 	const networkExtraRoots = policy.allowNetwork
 		? ["/private/etc/ssl", "/private/var/run/resolv.conf"]
 		: [];
 	const roCandidates: string[] = [];
-	for (const root of [...SYSTEM_READ_ROOTS, ...networkExtraRoots, ...extraRoRoots, ...policy.readPaths]) {
+	for (const root of [
+		...SYSTEM_READ_ROOTS,
+		...toolchainRoots,
+		...networkExtraRoots,
+		...extraRoRoots,
+		...policy.readPaths,
+	]) {
 		const real = canonicalPath(root);
 		if (!roCandidates.includes(real)) {
 			roCandidates.push(real);
@@ -186,7 +245,24 @@ export function generateSeatbeltProfile(
 
 	lines.push(policy.allowNetwork ? "(allow network*)" : "(deny network*)");
 
-	// SBPL last-rule-wins: place explicit denies after allows so denied paths always override.
+	// SBPL last-rule-wins: deny stateDir broadly (protects HMAC key, approval/receipt logs, undo snapshots),
+	// then re-allow ONLY the ephemeral per-task stagingDir used as HOME/TMPDIR.
+	if (policy.stateDir) {
+		const stReal = canonicalPath(policy.stateDir);
+		const stgReal = canonicalPath(policy.stagingDir);
+		if (stReal !== stgReal) {
+			const qSt = sbplQuote(stReal);
+			lines.push(`(deny file-read* (subpath ${qSt}))`);
+			lines.push(`(deny file-write* (subpath ${qSt}))`);
+			if (isSubpath(stgReal, stReal)) {
+				const qStg = sbplQuote(stgReal);
+				lines.push(`(allow file-read* (subpath ${qStg}))`);
+				lines.push(`(allow file-write* (subpath ${qStg}))`);
+			}
+		}
+	}
+
+	// Trailing explicit denies override preceding workspace allows.
 	for (const dp of policy.deniedPaths) {
 		const real = canonicalPath(dp);
 		const q = sbplQuote(real);
@@ -205,12 +281,31 @@ export function generateSeatbeltProfile(
 		}
 	}
 
+	for (const dwp of policy.deniedWritePaths) {
+		const real = canonicalPath(dwp);
+		const q = sbplQuote(real);
+		let isFile = false;
+		try {
+			isFile = statSync(real).isFile();
+		} catch {
+			// Treat known file targets (like .git/config) as literal even before creation.
+			isFile = real.endsWith("/.git/config");
+		}
+		lines.push(isFile ? `(deny file-write* (literal ${q}))` : `(deny file-write* (subpath ${q}))`);
+	}
+
+	for (const rx of policy.deniedReadWriteRegexes) {
+		const qRx = sbplRegex(rx);
+		lines.push(`(deny file-read* (regex ${qRx}))`);
+		lines.push(`(deny file-write* (regex ${qRx}))`);
+	}
+
 	return `${lines.join("\n")}\n`;
 }
 
 function minimalEnv(policy: SandboxPolicy): Record<string, string> {
 	return {
-		PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+		PATH: "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
 		LANG: "C.UTF-8",
 		LC_ALL: "C.UTF-8",
 		TZ: "Asia/Shanghai",

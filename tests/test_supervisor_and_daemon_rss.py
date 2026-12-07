@@ -232,6 +232,9 @@ def test_llama_supervisor_reaps_backend_on_terminal_close_sighup_and_sigkill(
         while time.monotonic() < reap_deadline and _pid_alive(llama_pid):
             time.sleep(0.05)
         assert not _pid_alive(llama_pid), f"llama_pid {llama_pid} leaked after {kill_sig!r}"
+        key_deadline = time.monotonic() + 1.0
+        while time.monotonic() < key_deadline and (state_dir / ".llama_api_key").exists():
+            time.sleep(0.05)
         assert not (state_dir / ".llama_api_key").exists()
     finally:
         if parent.poll() is None:

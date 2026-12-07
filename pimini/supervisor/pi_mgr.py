@@ -226,13 +226,23 @@ class PiSessionSupervisor:
         env["PIMINI_WORKSPACE_DIR"] = str(self.workspace_dir)
         env["PIMINI_STATE_DIR"] = str(self.state_dir)
         env["PIMINI_SANDBOX_MODE"] = self.config.sandbox_mode
-        env["PIMINI_APPROVAL_MODE"] = approval_mode or self.config.approval_mode
+        raw_approval = (approval_mode or self.config.approval_mode or "auto").strip().lower()
+        env["PIMINI_APPROVAL_MODE"] = "queue" if raw_approval == "strict" else raw_approval
         env["PIMINI_ENABLE_MEMORY"] = "1" if self.config.enable_memory else "0"
         if task_id:
             env["PIMINI_TASK_ID"] = task_id
         # Strip proxy CA env overrides that interfere with local loopback fetch if present.
         for k in ("NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"):
             env.pop(k, None)
+        # Honor user HTTP(S)_PROXY for host web_search/web_fetch while always bypassing proxy for loopback llama-server.
+        if any(env.get(k) for k in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy")):
+            env.setdefault("NODE_USE_ENV_PROXY", "1")
+            for nk in ("NO_PROXY", "no_proxy"):
+                existing = [p.strip() for p in env.get(nk, "").split(",") if p.strip()]
+                for local_host in ("127.0.0.1", "localhost", "::1"):
+                    if local_host not in existing:
+                        existing.insert(0, local_host)
+                env[nk] = ",".join(existing)
         return env
 
     def _build_argv(
@@ -242,6 +252,7 @@ class PiSessionSupervisor:
         mode: str | None = None,
         no_session: bool = False,
         thinking: str | None = None,
+        interactive: bool = False,
     ) -> list[str]:
         node = shutil.which(self.config.node_bin) or self.config.node_bin
         argv = [
@@ -255,13 +266,18 @@ class PiSessionSupervisor:
             "--no-extensions",
             "--no-skills",
             "--no-prompt-templates",
-            "--no-themes",
-            "--no-context-files",
-            "--no-mcp",
-            "--offline",
-            "-e",
-            str(self.ext_entry),
         ]
+        # Interactive TUI keeps pi's native themes and workspace AGENTS.md context; headless/queue stays frozen-isolated.
+        if not interactive:
+            argv.extend(["--no-themes", "--no-context-files"])
+        argv.extend(
+            [
+                "--no-mcp",
+                "--offline",
+                "-e",
+                str(self.ext_entry),
+            ]
+        )
         if thinking:
             argv.extend(["--thinking", thinking])
         if no_session:
@@ -343,7 +359,7 @@ class PiSessionSupervisor:
         base_url_v1, api_key, _ = self._ensure_backend()
         self._write_isolated_models_json(base_url_v1)
         env = self._build_env(api_key, approval_mode=self.config.approval_mode)
-        argv = self._build_argv(prompt=None, mode=None, no_session=False, thinking=thinking)
+        argv = self._build_argv(prompt=None, mode=None, no_session=False, thinking=thinking, interactive=True)
 
         proc = subprocess.Popen(
             argv,
